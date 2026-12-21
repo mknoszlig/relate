@@ -262,6 +262,7 @@ mod pattern_comprehension_path_shadowing;
 mod pattern_predicate_param_map;
 mod pattern_predicates;
 mod pattern_prop_policy;
+mod payment_shaped_relationship_reads;
 mod percentile_argument_empty_input;
 mod physical_plan;
 mod pipelined_write_batch;

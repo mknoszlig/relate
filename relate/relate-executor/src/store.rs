@@ -281,12 +281,18 @@ impl LiveRel {
         properties: BTreeMap<String, Value>,
     ) -> Self {
         let type_id = interner.intern_rel_type(rel_type);
+        let payload = RelPayload::from_map(interner, properties);
+        if payload.is_triple() {
+            for key in TRIPLE_KEYS {
+                interner.intern_key(key);
+            }
+        }
         Self::with(
             start,
             end,
             type_id,
             interner.rel_type_name_arc(type_id),
-            RelPayload::from_map(interner, properties),
+            payload,
         )
     }
 
@@ -303,13 +309,13 @@ impl LiveRel {
         properties: &PropertyMap,
     ) -> Self {
         let (type_id, type_name) = names.rel_type_shared(interner, rel_type);
-        Self::with(
-            start,
-            end,
-            type_id,
-            type_name,
-            RelPayload::from_map_ref(interner, names, properties),
-        )
+        let payload = RelPayload::from_map_ref(interner, names, properties);
+        if payload.is_triple() {
+            for key in TRIPLE_KEYS {
+                names.id(interner, key);
+            }
+        }
+        Self::with(start, end, type_id, type_name, payload)
     }
 
     pub(crate) fn to_rel(&self, id: RelId, interner: &Interner) -> Relationship {
@@ -374,6 +380,34 @@ mod tests {
         let c = LiveNode::from_parts(&i, vec!["Person".into()], BTreeMap::new());
         let nc = c.to_node(3, &i);
         assert!(!Arc::ptr_eq(na.labels_arc(), nc.labels_arc()));
+    }
+
+    fn payment() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("id".into(), Value::String("tx-1".into())),
+            ("amount".into(), Value::Int(10)),
+            ("ts".into(), Value::Int(99)),
+        ])
+    }
+
+    /// A relationship built in the inline three-key form interns the three
+    /// names its payload does not store, whether it is created or restored:
+    /// a read by name resolves the key through the dictionary first.
+    #[test]
+    fn the_triple_form_interns_its_key_names() {
+        let created = Interner::default();
+        let live = LiveRel::from_parts(&created, 1, 2, "PAID", payment());
+        assert!(live.payload.is_triple());
+        let restored = Interner::default();
+        let row = PropertyMap::from(payment());
+        let live =
+            LiveRel::from_parts_cached(&restored, &mut NameCache::default(), 1, 2, "PAID", &row);
+        assert!(live.payload.is_triple());
+        for interner in [&created, &restored] {
+            for key in TRIPLE_KEYS {
+                assert!(interner.key_id(key).is_some(), "{key} is not interned");
+            }
+        }
     }
 
     #[test]

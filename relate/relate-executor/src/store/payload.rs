@@ -280,6 +280,14 @@ fn triple_shape<'a>(
 }
 
 impl<P: PayloadProps> Payload<P> {
+    /// Whether this is the inline three-key form. Its names are not stored
+    /// with it, so a live relationship built in this form interns them
+    /// itself: a read by name resolves the key through the dictionary, and
+    /// a key no entity interned answers `null` without looking.
+    pub(crate) fn is_triple(&self) -> bool {
+        matches!(self, Payload::Triple { .. })
+    }
+
     pub(crate) fn from_map(interner: &Interner, map: BTreeMap<String, Value>) -> Self {
         let stored = map.values().filter(|v| is_stored_property(v)).count();
         match triple_shape(stored, |key| map.get(key)) {
@@ -313,7 +321,7 @@ impl<P: PayloadProps> Payload<P> {
     /// Removal always promotes (the [`triple_write`] policy's non-fitting
     /// case).
     pub(crate) fn remove(&mut self, interner: &Interner, key: &str) {
-        if matches!(self, Payload::Triple { .. }) {
+        if self.is_triple() {
             self.promote(interner);
         }
         if let Payload::Other(props) = self {
