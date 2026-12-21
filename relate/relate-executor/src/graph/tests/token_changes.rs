@@ -243,13 +243,10 @@ fn schema_ops_report_the_epoch_flag() {
     assert!(tokens.is_empty(), "and no footprint token");
 }
 
-/// A Triple-payload relationship's three field names (`id`, `amount`, `ts`)
-/// are structural: `from_map` stores the shape and interns nothing, so
-/// removing one is a carried value under a name with no id. The seam
-/// reports the type alone — never a panic on the resolution — and the
-/// structural name mints no id.
+/// `{id, amount, ts}` is a property map like any other: removing one of the
+/// three reports the type and the removed key's id.
 #[test]
-fn a_triple_payload_removal_reports_its_type_and_never_panics() {
+fn a_payment_shaped_removal_reports_its_type_and_key() {
     let g = Graph::default();
     g.begin_write().unwrap();
     let a = g
@@ -258,8 +255,6 @@ fn a_triple_payload_removal_reports_its_type_and_never_panics() {
     let b = g
         .create_node(vec!["Person".into()], BTreeMap::new())
         .unwrap();
-    // Exactly the triple shape: the payload is the structural Triple, its
-    // three names never interned.
     let r = g
         .create_rel(
             a,
@@ -274,14 +269,10 @@ fn a_triple_payload_removal_reports_its_type_and_never_panics() {
         .unwrap();
     drained(&g);
 
-    // The structural removal: the payload answers its field name without
-    // the interner, and the seam resolves rather than panics — the report
-    // is the type alone. (The create path interns the three names for its
-    // own accounting, so the carried-key half fires here; the
-    // never-interned half of the rule is the noop-removal test's.)
     g.set_property_rel(r, "amount", Value::Null).unwrap();
     let (labels, rel_types, tokens, _) = drained(&g);
     assert!(labels.is_empty());
     assert_eq!(rel_types, BTreeSet::from([rel_type(&g, "PAID")]));
-    assert!(tokens.is_empty(), "the structural name carries no key id");
+    let amount = g.interner.key_id("amount").expect("the create interned it");
+    assert_eq!(tokens, BTreeSet::from([amount]));
 }

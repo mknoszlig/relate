@@ -25,18 +25,7 @@ use relate_model::EntityKind;
 use relate_names::PropKeyId;
 
 use super::{live_version, Graph};
-use crate::store::{
-    triple_shapes, CompactProps, Interner, LiveNode, LiveRel, Payload, TRIPLE_KEYS,
-};
-
-/// A property key as a live row spells it: an interned id, or one of the
-/// three fixed fields of a relationship's `Triple` payload, which carries no
-/// interned ids.
-#[derive(Clone, Copy, Debug)]
-enum PropKey {
-    Id(PropKeyId),
-    Triple(usize),
-}
+use crate::store::{CompactProps, Interner, LiveNode, LiveRel};
 
 /// The counts of one entity kind.
 #[derive(Debug, Default)]
@@ -46,29 +35,22 @@ pub(super) struct KindCounts {
     /// the table is dense up to the largest carried key: a boxed entry
     /// exists only for an id some row carries as a property key.
     by_id: Vec<Option<Box<KeyCounts>>>,
-    /// By [`TRIPLE_KEYS`] position.
-    triple: [KeyCounts; 3],
 }
 
 impl KindCounts {
-    fn slot(&mut self, key: PropKey) -> &mut KeyCounts {
-        match key {
-            PropKey::Triple(at) => &mut self.triple[at],
-            PropKey::Id(kid) => {
-                let at = kid.index();
-                if self.by_id.len() <= at {
-                    self.by_id.resize_with(at + 1, || None);
-                }
-                self.by_id[at].get_or_insert_with(Default::default)
-            }
+    fn slot(&mut self, key: PropKeyId) -> &mut KeyCounts {
+        let at = key.index();
+        if self.by_id.len() <= at {
+            self.by_id.resize_with(at + 1, || None);
         }
+        self.by_id[at].get_or_insert_with(Default::default)
     }
 
-    fn add(&mut self, key: PropKey, shape: ValueShape) {
+    fn add(&mut self, key: PropKeyId, shape: ValueShape) {
         self.slot(key).add(shape);
     }
 
-    fn remove(&mut self, key: PropKey, shape: ValueShape) {
+    fn remove(&mut self, key: PropKeyId, shape: ValueShape) {
         let removed = self.slot(key).remove(shape);
         assert!(
             removed,
@@ -76,7 +58,7 @@ impl KindCounts {
         );
     }
 
-    fn row_added(&mut self, props: impl Iterator<Item = (PropKey, ValueShape)>) {
+    fn row_added(&mut self, props: impl Iterator<Item = (PropKeyId, ValueShape)>) {
         self.rows = self
             .rows
             .checked_add(1)
@@ -86,7 +68,7 @@ impl KindCounts {
         }
     }
 
-    fn row_removed(&mut self, props: impl Iterator<Item = (PropKey, ValueShape)>) {
+    fn row_removed(&mut self, props: impl Iterator<Item = (PropKeyId, ValueShape)>) {
         self.rows = self
             .rows
             .checked_sub(1)
@@ -96,24 +78,27 @@ impl KindCounts {
         }
     }
 
-    /// The non-empty key slots with their keys: the one walk of the by-id
-    /// and `Triple` slots that merge, subtract and export share.
-    fn slots(&self) -> impl Iterator<Item = (PropKey, &KeyCounts)> {
-        let by_id = self.by_id.iter().enumerate().filter_map(|(at, counts)| {
-            let kid = u32::try_from(at).expect("a key id fits u32");
-            Some((PropKey::Id(PropKeyId::from_raw(kid)), counts.as_deref()?))
-        });
-        let triple = self
-            .triple
+    /// The non-empty key slots with their keys: the one walk merge, subtract
+    /// and export share.
+    fn slots(&self) -> impl Iterator<Item = (PropKeyId, &KeyCounts)> {
+        self.by_id
             .iter()
             .enumerate()
-            .map(|(at, counts)| (PropKey::Triple(at), counts));
-        by_id.chain(triple).filter(|(_, counts)| !counts.is_empty())
+            .filter_map(|(at, counts)| {
+                let kid = u32::try_from(at).expect("a key id fits u32");
+                Some((PropKeyId::from_raw(kid), counts.as_deref()?))
+            })
+            .filter(|(_, counts)| !counts.is_empty())
     }
 
     /// One key's shape moved from `before` to `after` on a row that stays
     /// (`None`: absent or null on that side). The row count is unchanged.
-    fn shape_moved(&mut self, key: PropKey, before: Option<ValueShape>, after: Option<ValueShape>) {
+    fn shape_moved(
+        &mut self,
+        key: PropKeyId,
+        before: Option<ValueShape>,
+        after: Option<ValueShape>,
+    ) {
         if before == after {
             return;
         }
@@ -152,22 +137,15 @@ impl KindCounts {
         }
     }
 
-    /// The counts by key name, the shape the export hands the writer. The
-    /// three `Triple` field names merge with an interned key of the same
-    /// name (a relationship rewritten into the map form).
+    /// The counts by key name, the shape the export hands the writer.
     fn export(&self, interner: &Interner) -> GlobalCounts {
-        let mut out = GlobalCounts {
+        GlobalCounts {
             rows: self.rows,
-            keys: Default::default(),
-        };
-        for (key, counts) in self.slots() {
-            let name = match key {
-                PropKey::Id(kid) => interner.key_name(kid).to_string(),
-                PropKey::Triple(at) => TRIPLE_KEYS[at].to_owned(),
-            };
-            out.keys.entry(name).or_default().merge(counts);
+            keys: self
+                .slots()
+                .map(|(key, counts)| (interner.key_name(key).to_string(), counts.clone()))
+                .collect(),
         }
-        out
     }
 
     /// A node row's counted properties enter the tally.
@@ -177,17 +155,8 @@ impl KindCounts {
 
     /// A relationship row's counted properties enter the tally.
     pub(super) fn note_rel(&mut self, live: &LiveRel) {
-        self.row_added(counted_payload(&live.payload));
+        self.row_added(counted_props(&live.props));
     }
-}
-
-/// What a relationship payload looked like to the counts before an edit.
-pub(super) enum RelEditBefore {
-    /// The shapes of a `Triple` payload's three fields, by [`TRIPLE_KEYS`]
-    /// position.
-    Triple([Option<ValueShape>; 3]),
-    /// The shape of the one key of a map-form payload the edit touches.
-    Key(Option<ValueShape>),
 }
 
 /// Both kinds' counts, behind the graph's one `property_counts` mutex.
@@ -208,30 +177,13 @@ impl PropertyCounts {
 
 /// A live row's counted properties: each non-null value under its key,
 /// classified by the one shared classifier.
-fn counted_props<'a>(props: &'a CompactProps) -> impl Iterator<Item = (PropKey, ValueShape)> + 'a {
-    props.view().iter().filter_map(|(kid, value)| {
-        Some((PropKey::Id(kid), ValueShape::of_value(&value.to_owned())?))
-    })
-}
-
-fn counted_payload(
-    payload: &Payload<CompactProps>,
-) -> impl Iterator<Item = (PropKey, ValueShape)> + '_ {
-    let triple = match payload {
-        Payload::Triple { amount, .. } => Some(triple_shapes(amount)),
-        Payload::Other(_) => None,
-    };
-    let fixed = triple.into_iter().flat_map(|shapes| {
-        shapes
-            .into_iter()
-            .enumerate()
-            .filter_map(|(at, shape)| Some((PropKey::Triple(at), shape?)))
-    });
-    let map = match payload {
-        Payload::Other(props) => Some(props),
-        Payload::Triple { .. } => None,
-    };
-    fixed.chain(map.into_iter().flat_map(counted_props))
+fn counted_props<'a>(
+    props: &'a CompactProps,
+) -> impl Iterator<Item = (PropKeyId, ValueShape)> + 'a {
+    props
+        .view()
+        .iter()
+        .filter_map(|(kid, value)| Some((kid, ValueShape::of_value(&value.to_owned())?)))
 }
 
 impl Graph {
@@ -273,7 +225,7 @@ impl Graph {
         after: Option<ValueShape>,
     ) {
         let mut counts = self.property_counts.lock().unwrap();
-        counts.nodes.shape_moved(PropKey::Id(kid), before, after);
+        counts.nodes.shape_moved(kid, before, after);
     }
 
     /// A relationship row enters the live set; see
@@ -296,81 +248,20 @@ impl Graph {
     }
 
     /// A relationship row leaves the live set.
-    pub(super) fn rel_row_removed(&self, payload: &Payload<CompactProps>) {
+    pub(super) fn rel_row_removed(&self, live: &LiveRel) {
         let mut counts = self.property_counts.lock().unwrap();
-        counts.rels.row_removed(counted_payload(payload));
+        counts.rels.row_removed(counted_props(&live.props));
     }
 
-    /// What a relationship edit needs of the payload before it: the shapes
-    /// of the three fixed fields of a `Triple` payload, or the shape of the
-    /// one key an edit of a map-form payload touches. No allocation either
-    /// way — a `SET` on a relationship is a hot path.
-    pub(super) fn rel_edit_before(
+    /// [`Self::node_prop_changed`]'s relationship twin.
+    pub(super) fn rel_prop_changed(
         &self,
-        payload: &Payload<CompactProps>,
-        key: &str,
-    ) -> RelEditBefore {
-        match payload {
-            Payload::Triple { amount, .. } => RelEditBefore::Triple(triple_shapes(amount)),
-            Payload::Other(props) => RelEditBefore::Key(
-                self.interner
-                    .key_id(key)
-                    .and_then(|kid| props.view().get(kid))
-                    .and_then(|v| ValueShape::of_value(&v.to_owned())),
-            ),
-        }
-    }
-
-    /// A relationship's payload was edited (`key` set or removed): move the
-    /// counts from `before` to what `after` carries. A map-form payload (or
-    /// a `Triple` that stayed one) changes only the shapes that differ; a
-    /// `Triple` the edit promoted to the map form swaps all its properties
-    /// (`Payload::set` and `remove` promote it, and the form never goes
-    /// back).
-    pub(super) fn rel_payload_edited(
-        &self,
-        before: RelEditBefore,
-        after: &Payload<CompactProps>,
-        key: &str,
+        kid: PropKeyId,
+        before: Option<ValueShape>,
+        after: Option<ValueShape>,
     ) {
         let mut counts = self.property_counts.lock().unwrap();
-        let rels = &mut counts.rels;
-        match (before, after) {
-            (RelEditBefore::Key(before), Payload::Other(props)) => {
-                let after = self
-                    .interner
-                    .key_id(key)
-                    .and_then(|kid| props.view().get(kid))
-                    .and_then(|v| ValueShape::of_value(&v.to_owned()));
-                if before != after {
-                    // A key with a value on either side has an id.
-                    let kid = self
-                        .interner
-                        .key_id(key)
-                        .expect("an edited key with a counted value is interned");
-                    rels.shape_moved(PropKey::Id(kid), before, after);
-                }
-            }
-            (RelEditBefore::Triple(before), Payload::Triple { amount, .. }) => {
-                let after = triple_shapes(amount);
-                for (at, (before, after)) in before.into_iter().zip(after).enumerate() {
-                    rels.shape_moved(PropKey::Triple(at), before, after);
-                }
-            }
-            (RelEditBefore::Triple(before), Payload::Other(props)) => {
-                for (at, shape) in before.into_iter().enumerate() {
-                    if let Some(shape) = shape {
-                        rels.remove(PropKey::Triple(at), shape);
-                    }
-                }
-                for (key, shape) in counted_props(props) {
-                    rels.add(key, shape);
-                }
-            }
-            (RelEditBefore::Key(_), Payload::Triple { .. }) => {
-                unreachable!("a map-form payload never turns back into a Triple")
-            }
-        }
+        counts.rels.shape_moved(kid, before, after);
     }
 
     /// The exact property counts of one kind, by key name (ADR-0864). The

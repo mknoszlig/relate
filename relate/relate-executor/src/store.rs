@@ -48,7 +48,7 @@ pub(crate) struct NameCache {
     /// Relationship-type names seen by this slice. Its own map and its own
     /// id space (ADR-0900), never shared with [`Self::names`] or
     /// [`Self::labels`].
-    rel_types: HashMap<Box<str>, (RelTypeId, Arc<str>)>,
+    rel_types: HashMap<Box<str>, RelTypeId>,
 }
 
 impl NameCache {
@@ -84,23 +84,16 @@ impl NameCache {
         id
     }
 
-    /// `name`'s rel-type id and shared spelling, interning it in the
-    /// rel-type dictionary on first sight. Never consults [`Self::names`]:
-    /// that map carries the property-key id space, whose ids are not
-    /// rel-type ids.
-    pub(crate) fn rel_type_shared(
-        &mut self,
-        interner: &Interner,
-        name: &str,
-    ) -> (RelTypeId, Arc<str>) {
-        if let Some((id, spelling)) = self.rel_types.get(name) {
-            return (*id, Arc::clone(spelling));
+    /// `name`'s rel-type id, interning it in the rel-type dictionary on
+    /// first sight. Never consults [`Self::names`]: that map carries the
+    /// property-key id space, whose ids are not rel-type ids.
+    pub(crate) fn rel_type_id(&mut self, interner: &Interner, name: &str) -> RelTypeId {
+        if let Some(id) = self.rel_types.get(name) {
+            return *id;
         }
         let id = interner.intern_rel_type(name);
-        let spelling = interner.rel_type_name_arc(id);
-        self.rel_types
-            .insert(name.into(), (id, Arc::clone(&spelling)));
-        (id, spelling)
+        self.rel_types.insert(name.into(), id);
+        id
     }
 }
 /// The empty property map every node and relationship stub shares.
@@ -111,7 +104,6 @@ pub(crate) fn empty_properties() -> Arc<relate_core::PropertyMap> {
 mod compact_props;
 mod interner;
 pub(crate) mod label_sets;
-mod payload;
 mod record;
 mod rel_types;
 mod segmented;
@@ -121,9 +113,6 @@ pub(crate) mod token_dict;
 pub(crate) use self::interner::take_get_id_calls;
 pub(crate) use self::interner::Interner;
 
-pub(crate) use self::payload::{
-    triple_shapes, Payload, PayloadForm, PayloadKeyIds, RelPayload, TRIPLE_KEYS,
-};
 pub(crate) use self::rel_types::RelTypes;
 
 use self::compact_props::add_bytes;
@@ -245,34 +234,22 @@ impl LiveNode {
     }
 }
 
+/// The property whose integer value orders a relationship among its hops
+/// (ADR-0035).
+pub(crate) const TS_KEY: &str = "ts";
+
+/// A relationship's live row. The type's name is the dictionary's
+/// (ADR-0900), read through the id; the properties are the packed record a
+/// node keeps (ADR-0909), and none of them means no allocation.
 #[derive(Clone, Debug)]
 pub(crate) struct LiveRel {
     pub start: NodeId,
     pub end: NodeId,
     pub type_id: RelTypeId,
-    type_name: Arc<str>,
-    pub payload: RelPayload,
+    pub props: CompactProps,
 }
 
 impl LiveRel {
-    /// The one constructor both spellings feed: the interned type id and
-    /// its shared spelling beside the payload.
-    fn with(
-        start: NodeId,
-        end: NodeId,
-        type_id: RelTypeId,
-        type_name: Arc<str>,
-        payload: RelPayload,
-    ) -> Self {
-        Self {
-            start,
-            end,
-            type_id,
-            type_name,
-            payload,
-        }
-    }
-
     pub(crate) fn from_parts(
         interner: &Interner,
         start: NodeId,
@@ -280,20 +257,18 @@ impl LiveRel {
         rel_type: &str,
         properties: BTreeMap<String, Value>,
     ) -> Self {
-        let type_id = interner.intern_rel_type(rel_type);
-        Self::with(
+        Self {
             start,
             end,
-            type_id,
-            interner.rel_type_name_arc(type_id),
-            RelPayload::from_map(interner, properties),
-        )
+            type_id: interner.intern_rel_type(rel_type),
+            props: CompactProps::from_map(interner, properties),
+        }
     }
 
     /// [`Self::from_parts`] over a restore slice's [`NameCache`] and a row
-    /// read in place: the type's interner lookups collapse to one per
-    /// distinct type, and the row's shared properties are read, not cloned
-    /// out of their map.
+    /// read in place: the type's and the keys' interner lookups collapse to
+    /// one per distinct name, and the row's shared properties are read, not
+    /// cloned out of their map.
     pub(crate) fn from_parts_cached(
         interner: &Interner,
         names: &mut NameCache,
@@ -302,14 +277,23 @@ impl LiveRel {
         rel_type: &str,
         properties: &PropertyMap,
     ) -> Self {
-        let (type_id, type_name) = names.rel_type_shared(interner, rel_type);
-        Self::with(
+        Self {
             start,
             end,
-            type_id,
-            type_name,
-            RelPayload::from_map_ref(interner, names, properties),
-        )
+            type_id: names.rel_type_id(interner, rel_type),
+            props: CompactProps::from_map_ref(interner, names, properties),
+        }
+    }
+
+    /// The integer [`TS_KEY`] value the adjacency orders this relationship
+    /// by. `ts_key` is that name's interned id (`None`: no entity ever
+    /// carried it), resolved by the caller so a walk over many rows looks
+    /// it up once.
+    pub(crate) fn ts(&self, ts_key: Option<PropKeyId>) -> Option<i64> {
+        match self.props.view().get(ts_key?)? {
+            ValueRef::Int(ts) => Some(ts),
+            _ => None,
+        }
     }
 
     pub(crate) fn to_rel(&self, id: RelId, interner: &Interner) -> Relationship {
@@ -317,23 +301,17 @@ impl LiveRel {
             id,
             self.start,
             self.end,
-            String::from(&*self.type_name),
-            relate_core::PropertyMap::share(self.payload.to_property_map(interner)),
+            String::from(interner.rel_type_name(self.type_id)),
+            relate_core::PropertyMap::share(self.props.to_property_map(interner)),
         )
     }
 
-    /// The type's interned name, shared — one refcount bump (the
-    /// overlay's shared type read's base half).
-    pub(crate) fn type_name_shared(&self) -> Arc<str> {
-        Arc::clone(&self.type_name)
-    }
-
-    pub(crate) fn stub(&self, id: RelId) -> Relationship {
+    pub(crate) fn stub(&self, id: RelId, interner: &Interner) -> Relationship {
         Relationship::new(
             id,
             self.start,
             self.end,
-            String::from(&*self.type_name),
+            String::from(interner.rel_type_name(self.type_id)),
             empty_properties(),
         )
     }
@@ -342,8 +320,8 @@ impl LiveRel {
     /// fixed width of its Int64 columns.
     pub(crate) fn checkpoint_bytes(&self, interner: &Interner) -> Result<u64> {
         add_bytes(
-            self.type_name.len() as u64,
-            self.payload.tagged_json_len(interner)?,
+            interner.rel_type_name(self.type_id).len() as u64,
+            self.props.tagged_json_len(interner)?,
         )
     }
 }
@@ -376,39 +354,52 @@ mod tests {
         assert!(!Arc::ptr_eq(na.labels_arc(), nc.labels_arc()));
     }
 
+    fn payment() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("id".into(), Value::String("tx-1".into())),
+            ("amount".into(), Value::Int(10)),
+            ("ts".into(), Value::Int(99)),
+        ])
+    }
+
+    /// `{id, amount, ts}` once had a payload form of its own. It is an
+    /// ordinary packed record: the kinds survive (an integer amount stays an
+    /// integer), and a restored row equals a created one.
     #[test]
-    fn triple_payload_preserves_int_amount() {
+    fn a_payment_shaped_relationship_round_trips_through_the_packed_record() {
         let i = Interner::default();
-        let mut m = BTreeMap::new();
-        m.insert("id".into(), Value::String("tx-1".into()));
-        m.insert("amount".into(), Value::Int(10));
-        m.insert("ts".into(), Value::Int(99));
-        let p = RelPayload::from_map(&i, m);
-        assert!(matches!(
-            p,
-            RelPayload::Triple {
-                amount: Value::Int(10),
-                ts: 99,
-                ..
-            }
-        ));
-        let out = p.to_property_map(&i);
-        assert_eq!(out.get("amount"), Some(&Value::Int(10)));
+        let created = LiveRel::from_parts(&i, 1, 2, "PAID", payment());
+        let row = PropertyMap::from(payment());
+        let restored =
+            LiveRel::from_parts_cached(&i, &mut NameCache::default(), 1, 2, "PAID", &row);
+        assert_eq!(created.props, restored.props);
+        assert_eq!(created.type_id, restored.type_id);
+
+        let rel = created.to_rel(7, &i);
+        assert_eq!(rel.rel_type(), "PAID");
+        assert_eq!(rel.properties(), &row);
+        assert_eq!(created.stub(7, &i).rel_type(), "PAID");
     }
 
     #[test]
-    fn triple_promotes_on_extra_key() {
+    fn ts_is_the_integer_property_only() {
         let i = Interner::default();
-        let mut m = BTreeMap::new();
-        m.insert("id".into(), Value::String("tx-1".into()));
-        m.insert("amount".into(), Value::Float(1.5));
-        m.insert("ts".into(), Value::Int(1));
-        let mut p = RelPayload::from_map(&i, m);
-        p.set(&i, "note", Value::String("x".into()));
-        assert!(matches!(p, RelPayload::Other(_)));
-        assert_eq!(
-            p.to_property_map(&i).get("note"),
-            Some(&Value::String("x".into()))
-        );
+        let ts = |props| LiveRel::from_parts(&i, 1, 2, "PAID", props).ts(i.key_id(TS_KEY));
+        assert_eq!(ts(BTreeMap::new()), None, "the name is not interned yet");
+        assert_eq!(ts(payment()), Some(99));
+        assert_eq!(ts(BTreeMap::from([("ts".into(), Value::Float(9.0))])), None);
+        assert_eq!(ts(BTreeMap::from([("amount".into(), Value::Int(1))])), None);
+    }
+
+    /// A relationship without properties owns no heap at all: its whole cost
+    /// is the slot.
+    #[test]
+    fn a_bare_relationship_allocates_nothing() {
+        let i = Interner::default();
+        i.intern_rel_type("KNOWS");
+        let (live, allocs, bytes) = crate::test_support::allocations(|| {
+            LiveRel::from_parts(&i, 1, 2, "KNOWS", BTreeMap::new())
+        });
+        assert_eq!((live.props.record_len(), allocs, bytes), (0, 0, 0));
     }
 }

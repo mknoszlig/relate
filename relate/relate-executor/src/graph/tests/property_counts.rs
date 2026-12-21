@@ -1,7 +1,6 @@
 //! ADR-0864: the property counts the graph maintains equal a walk over its
-//! live rows after every kind of workload — create, set, remove, delete, a
-//! relationship's `Triple` payload turning into the map form, an aborted
-//! write window, a WAL replay and a checkpoint load (including an id
+//! live rows after every kind of workload — create, set, remove, delete, an
+//! aborted write window, a WAL replay and a checkpoint load (including an id
 //! loaded twice) — and equal a rebuild from the rows.
 
 use relate_core::PropertyMap;
@@ -68,8 +67,8 @@ fn list() -> Value {
     Value::List(std::sync::Arc::new(vec![Value::Int(1)]))
 }
 
-/// A relationship property map in the `Triple` fast shape.
-fn triple(id: &str, amount: i64, ts: i64) -> BTreeMap<String, Value> {
+/// A payment-shaped relationship property map.
+fn payment(id: &str, amount: i64, ts: i64) -> BTreeMap<String, Value> {
     props(&[
         ("id", string(id)),
         ("amount", Value::Int(amount)),
@@ -131,16 +130,16 @@ fn counts_equal_a_walk_after_a_mixed_workload() {
 }
 
 #[test]
-fn counts_equal_a_walk_over_relationships_and_triple_payloads() {
+fn counts_equal_a_walk_over_relationships() {
     let g = Graph::default();
     g.begin_write().unwrap();
     let a = g.create_node(vec![], BTreeMap::new()).unwrap();
     let b = g.create_node(vec![], BTreeMap::new()).unwrap();
     let fast = g
-        .create_rel(a, b, "PAY".into(), triple("t1", 5, 10))
+        .create_rel(a, b, "PAY".into(), payment("t1", 5, 10))
         .unwrap();
     let fast2 = g
-        .create_rel(b, a, "PAY".into(), triple("t2", 7, 11))
+        .create_rel(b, a, "PAY".into(), payment("t2", 7, 11))
         .unwrap();
     let other = g
         .create_rel(a, b, "KNOWS".into(), props(&[("since", Value::Int(1))]))
@@ -151,11 +150,10 @@ fn counts_equal_a_walk_over_relationships_and_triple_payloads() {
     assert_eq!(g.property_counts(EntityKind::Relationship).rows, 4);
 
     g.begin_write().unwrap();
-    // A write the triple holds, one that promotes it to the map form, a
-    // removal (always promotes), a set on a map-form rel, a delete.
+    // A same-shape write, a new key, a removal, a set on a bare
+    // relationship.
     g.set_property_rel(fast, "amount", Value::Int(6)).unwrap();
-    g.set_property_rel(fast2, "note", string("promoted"))
-        .unwrap();
+    g.set_property_rel(fast2, "note", string("added")).unwrap();
     g.set_property_rel(other, "since", Value::Null).unwrap();
     g.set_property_rel(other, "weight", Value::Float(0.5))
         .unwrap();
@@ -187,7 +185,7 @@ fn an_aborted_write_leaves_the_counts_of_the_rows_it_left() {
         .create_node(vec![], props(&[("age", Value::Int(1))]))
         .unwrap();
     let b = g.create_node(vec![], BTreeMap::new()).unwrap();
-    g.create_rel(a, b, "T".into(), triple("t", 1, 1)).unwrap();
+    g.create_rel(a, b, "T".into(), payment("t", 1, 1)).unwrap();
     g.commit_write();
     let before = (
         g.property_counts(EntityKind::Node),
@@ -217,7 +215,7 @@ fn a_rebuild_from_the_rows_equals_the_maintained_counts() {
         .create_node(vec![], props(&[("k", Value::Int(1)), ("m", list())]))
         .unwrap();
     let b = g.create_node(vec![], props(&[("k", string("s"))])).unwrap();
-    g.create_rel(a, b, "T".into(), triple("t", 2, 3)).unwrap();
+    g.create_rel(a, b, "T".into(), payment("t", 2, 3)).unwrap();
     g.set_property_node(a, "k", Value::Null).unwrap();
     g.commit_write();
     let kept = (
@@ -240,7 +238,7 @@ fn workload() -> Vec<Vec<RedoOp>> {
             node(0, props(&[("a", Value::Int(1)), ("b", string("x"))])),
             node(1, props(&[("a", Value::Int(2))])),
             node(2, BTreeMap::new()),
-            RedoOp::create_rel(0, 0, 1, "T".into(), triple("t", 4, 5)),
+            RedoOp::create_rel(0, 0, 1, "T".into(), payment("t", 4, 5)),
             RedoOp::create_rel(1, 1, 2, "U".into(), props(&[("w", Value::Float(1.0))])),
         ],
         vec![
@@ -316,7 +314,7 @@ fn a_load_counts_its_rows_and_a_replaced_id_counts_once() {
         0,
         1,
         "T".into(),
-        PropertyMap::share(PropertyMap::from(triple("t", 1, 2))),
+        PropertyMap::share(PropertyMap::from(payment("t", 1, 2))),
     )])
     .unwrap();
     g.finish_restore();
@@ -382,7 +380,7 @@ fn random_workloads_never_drift_from_a_walk() {
                             nodes[below(&mut rng, nodes.len())],
                         );
                         let p = if below(&mut rng, 2) == 0 {
-                            triple("t", below(&mut rng, 9) as i64, below(&mut rng, 9) as i64)
+                            payment("t", below(&mut rng, 9) as i64, below(&mut rng, 9) as i64)
                         } else {
                             props(&[(KEYS[below(&mut rng, 5)], value(&mut rng))])
                         };
@@ -440,7 +438,7 @@ fn a_replayed_recreate_over_a_live_id_replaces_its_counts() {
     g.apply_replayed_redo(
         vec![
             node(0, props(&[("a", string("again"))])),
-            RedoOp::create_rel(0, 0, 1, "T".into(), triple("t", 1, 2)),
+            RedoOp::create_rel(0, 0, 1, "T".into(), payment("t", 1, 2)),
         ],
         2,
     )

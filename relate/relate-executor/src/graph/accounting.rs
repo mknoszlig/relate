@@ -161,7 +161,7 @@ impl Graph {
             &self.interner,
             ops,
             |id| self.node_uncached(id),
-            |id| self.rel_form(id),
+            |id| self.rel_props(id),
             |id| self.node_chain_shape(id),
             |id| self.rel_chain_shape(id),
             |s| crate::memory::chain_bytes(s, node_version_stride()),

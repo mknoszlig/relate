@@ -253,8 +253,8 @@ impl Graph {
             let entity = EntityId::Rel(id);
             let mut delta = 0i64;
             for kc in index.constraints.values_mut() {
-                let from = before.and_then(|rel| kc.spec.live_rel_tuple(&self.interner, rel));
-                let to = after.and_then(|rel| kc.spec.live_rel_tuple(&self.interner, rel));
+                let from = before.and_then(|rel| kc.spec.live_rel_tuple(rel));
+                let to = after.and_then(|rel| kc.spec.live_rel_tuple(rel));
                 delta += ConstraintKeyIndex::transition(kc, entity, from, to);
             }
             delta

@@ -30,12 +30,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 
 use relate_catalog::ConstraintDef;
-use relate_core::{NodeId, Result, Value};
+use relate_core::{NodeId, Result};
 use relate_model::{Constraint, ConstraintType};
 use relate_names::PropKeyId;
 
 use crate::group_key::GroupKey;
-use crate::store::{Interner, LiveNode, LiveRel, PayloadKeyIds, ValueRef};
+use crate::store::{Interner, LiveNode, LiveRel, ValueRef};
 
 use super::{EntityId, Graph};
 
@@ -105,14 +105,14 @@ impl ConstraintKeyScope {
         labels.iter().any(|id| self.node_labels.contains(id))
     }
 
-    /// Whether a relationship of `type_id` carrying `key_ids` could change a
+    /// Whether a relationship of `type_id` carrying `keys` could change a
     /// constrained tuple: its type or one of its key ids is constrained.
     pub(super) fn touches_rel(
         &self,
         type_id: relate_names::RelTypeId,
-        key_ids: &PayloadKeyIds<'_>,
+        keys: impl IntoIterator<Item = PropKeyId>,
     ) -> bool {
-        self.rel_types.contains(&type_id) || key_ids.any(|kid| self.rel_keys.contains(&kid))
+        self.rel_types.contains(&type_id) || keys.into_iter().any(|id| self.rel_keys.contains(&id))
     }
 
     pub(super) fn touches_node_key(&self, key_id: PropKeyId) -> bool {
@@ -209,20 +209,18 @@ impl KeySpec {
     /// relationship twin of [`KeySpec::live_node_tuple`]. Relationship
     /// constraints have no backing-index postings at all, so this map is
     /// their only exact committed-state probe.
-    fn live_rel_tuple(&self, interner: &Interner, rel: &LiveRel) -> Option<KeyTuple> {
+    fn live_rel_tuple(&self, rel: &LiveRel) -> Option<KeyTuple> {
         let SpecSide::Rel { type_id } = self.side else {
             return None;
         };
         if rel.type_id != type_id {
             return None;
         }
-        let mut values: Vec<Option<Value>> = vec![None; self.property_ids.len()];
-        rel.payload.for_each_key_value(interner, |kid, value| {
-            if let Some(slot) = self.property_ids.iter().position(|&wanted| wanted == kid) {
-                values[slot] = Some(value.clone());
-            }
-        });
-        Self::tuple_of(values.iter().map(|v| v.as_ref().map(ValueRef::from)))
+        Self::tuple_of(
+            self.property_ids
+                .iter()
+                .map(|&kid| rel.props.view().get(kid)),
+        )
     }
 
     /// The one equivalence-key derivation every tuple source routes through:
@@ -614,7 +612,7 @@ impl Graph {
                 let Some(live) = super::live_version(vers) else {
                     return;
                 };
-                if let Some(tuple) = spec.live_rel_tuple(&self.interner, live.live) {
+                if let Some(tuple) = spec.live_rel_tuple(live.live) {
                     holders.entry(tuple).or_default().push(EntityId::Rel(id));
                 }
             });

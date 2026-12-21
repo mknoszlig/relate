@@ -28,7 +28,7 @@ impl Graph {
         let Some((type_id, kid, gk)) = self.rel_equality_pair_key(rel_type, key, value) else {
             return Vec::new();
         };
-        self.with_rel_prop_pair(type_id, kid, key, |st| st.postings.ids(&gk).to_vec())
+        self.with_rel_prop_pair(type_id, kid, |st| st.postings.ids(&gk).to_vec())
     }
 
     /// The committed bucket's length for `(rel_type, key) = value`, without
@@ -45,7 +45,7 @@ impl Graph {
         let Some((type_id, kid, gk)) = self.rel_equality_pair_key(rel_type, key, value) else {
             return 0;
         };
-        self.with_rel_prop_pair(type_id, kid, key, |st| st.postings.ids(&gk).len())
+        self.with_rel_prop_pair(type_id, kid, |st| st.postings.ids(&gk).len())
     }
 
     /// The guard preamble `rel_equality_postings` and
@@ -85,7 +85,6 @@ impl Graph {
         &self,
         type_id: RelTypeId,
         kid: PropKeyId,
-        key: &str,
         read: impl FnOnce(&BuiltPropPair) -> R,
     ) -> R {
         self.with_pair(
@@ -96,7 +95,7 @@ impl Graph {
             // their feed posts alone — the recency classification stays
             // on the node side.
             |id, st| {
-                self.for_each_rel_pair_value(id, type_id, key, kid, |val| {
+                self.for_each_rel_pair_value(id, type_id, kid, |val| {
                     st.insert(id, val);
                 });
             },
@@ -106,16 +105,14 @@ impl Graph {
         )
     }
 
-    /// The value of `key` (interned as `kid`) on every version of `id` of
-    /// `type_id`, read by id — no per-version interner round trip. Every pair
-    /// build and drain walks versions here, so all relationship postings
+    /// The value under `kid` on every version of `id` of `type_id`. Every
+    /// pair build and drain walks versions here, so all relationship postings
     /// share one superset contract (ADR-0063): the probe re-checks the
     /// snapshot and the scratch.
     pub(super) fn for_each_rel_pair_value(
         &self,
         id: RelId,
         type_id: RelTypeId,
-        key: &str,
         kid: PropKeyId,
         mut f: impl FnMut(&Value),
     ) {
@@ -126,7 +123,7 @@ impl Graph {
             if v.live.type_id != type_id {
                 continue;
             }
-            if let Some(val) = v.live.payload.get_by_id(key, kid) {
+            if let Some(val) = v.live.props.view().get_owned(kid) {
                 f(&val);
             }
         }
@@ -144,10 +141,7 @@ impl Graph {
         };
         let v = vers.last();
         let type_id = v.live.type_id;
-        let mut kids = Vec::new();
-        v.live
-            .payload
-            .for_each_key_value(&self.interner, |kid, _| kids.push(kid));
+        let kids: Vec<PropKeyId> = v.live.props.iter().map(|(kid, _)| kid).collect();
         drop(vers);
         for kid in kids {
             dirty_mark_built(&self.indexes.rel_prop_pairs, (type_id, kid), id);
@@ -161,11 +155,11 @@ impl Graph {
     /// already dropped its `rels` guard.
     pub(super) fn rel_index_drop_unused(&self, id: RelId, dead: &[LiveRel], remaining: &[LiveRel]) {
         Self::drop_unused_pairs(&self.indexes.rel_prop_pairs, id, dead, remaining, |r, f| {
-            r.payload.for_each_key_value(&self.interner, |kid, val| {
-                if let Some(gk) = GroupKey::for_property_index(val) {
+            for (kid, val) in r.props.iter() {
+                if let Some(gk) = GroupKey::for_property_index(&val.to_owned()) {
                     f(r.type_id, kid, gk);
                 }
-            });
+            }
         });
     }
 }

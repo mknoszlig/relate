@@ -149,9 +149,9 @@ fn ring_fill_closes_when_the_next_batch_does_not_fit() {
     // One closed ring of 2,000 nodes. The next node batch has to miss,
     // and the ring has to be closed when it does. A relationship batch
     // can miss while another node batch still fits, which leaves the
-    // ring open; 1.05 MB sits under that second node batch and over
+    // ring open; 875 kB sits under that second node batch and over
     // the closed ring.
-    let limit = 1_050_000;
+    let limit = 875_000;
     let (_dir, _store, used, _, nodes, rels) = probe_at(GraphShape::Ring, limit);
     assert!(
         used <= limit,

@@ -19,7 +19,7 @@ use super::{spec_from_model, ConstraintKeyScope, KeySpec, KeyTuple, SpecSide};
 use crate::graph::{live_version, EntityId, Graph};
 use crate::graph_type::GraphTypeSpec;
 use crate::redo::RedoOp;
-use crate::store::{CompactProps, Interner, RelPayload};
+use crate::store::{CompactProps, Interner};
 
 /// The tuple-changing payload of one redo op, borrowed from it. The slot
 /// simulation reads these typed fields instead of re-destructuring
@@ -366,23 +366,12 @@ impl ConstraintKeyScope {
                 let live = live_version(&vers)?;
                 Some(KeyView::Rel {
                     type_id: live.live.type_id,
-                    props: self.rel_props(&graph.interner, &live.live.payload),
+                    props: project(&self.rel_keys, |kid| {
+                        live.live.props.view().get(kid).map(|v| v.to_owned())
+                    }),
                 })
             }
         }
-    }
-
-    /// The constrained subset of a relationship payload — the relationship
-    /// twin of [`project`] over the payload's own walk (the triple form
-    /// resolves its fixed keys there).
-    fn rel_props(&self, interner: &Interner, payload: &RelPayload) -> CompactProps {
-        let mut out = CompactProps::default();
-        payload.for_each_key_value(interner, |kid, value| {
-            if self.rel_keys.contains(&kid) {
-                out.set(kid, value.clone());
-            }
-        });
-        out
     }
 
     /// The interned ids of `labels` this scope constrains — the one

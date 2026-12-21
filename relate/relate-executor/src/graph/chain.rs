@@ -77,6 +77,14 @@ const _: () = assert!(
         == std::mem::size_of::<u64>() + std::mem::size_of::<crate::store::LiveNode>()
 );
 
+/// A relationship's slot in the id store, the `Option` that marks a hole
+/// included: the endpoints, the type id and the packed property record's
+/// boxed slice (40 bytes padded), the birth timestamp and the hole's tag.
+/// Every relationship of a store pays it, so a field that widens the row
+/// fails here first.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<Chain<crate::store::LiveRel>>>() == 56);
+
 /// Oldest-to-newest walk over a [`Chain`].
 pub(super) struct ChainIter<'a, Live> {
     inline: Option<VerRef<'a, Live>>,

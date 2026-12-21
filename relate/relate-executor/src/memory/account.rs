@@ -4,36 +4,18 @@
 //! sizing policy in [`super`](super).
 
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
 use std::sync::Arc;
 
-use relate_core::{str_logical_bytes, Node, NodeId, RelId, Value};
+use relate_core::{Node, NodeId, PropertyMap, RelId};
 
 use crate::group_key::GroupKey;
 use crate::redo::RedoOp;
-use crate::store::{Interner, LiveNode, LiveRel, PayloadForm, RelPayload, ValueRef};
+use crate::store::{Interner, LiveNode, LiveRel, ValueRef};
 
 use super::{
-    overflow_entry_bytes, place_in_span, vec_heap, ChainShape, ChainSpanAdvance, DenseSpans,
-    SpanPlacement, OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING, OVERHEAD_VERSION,
+    overflow_entry_bytes, place_in_span, ChainShape, ChainSpanAdvance, DenseSpans, SpanPlacement,
+    OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING, OVERHEAD_VERSION,
 };
-
-pub(crate) fn prop_vec_heap(count: usize) -> u64 {
-    vec_heap(count, size_of::<u32>() as u64) + vec_heap(count, size_of::<Value>() as u64)
-}
-
-/// The heap a stored property's boxed payloads (ADR-0904) own — the
-/// sizing policy's one dispatch ([`super::boxed_payload_heap`]), so the
-/// store's account and the statement's charges cannot disagree. The
-/// record owns its values outright (no sharing gate), so the walk
-/// recurses into containers: a list of dates owns every element's box.
-fn boxed_prop_heap(v: &Value) -> u64 {
-    match v {
-        Value::List(items) => items.iter().map(boxed_prop_heap).sum(),
-        Value::Map(entries) => entries.values().map(boxed_prop_heap).sum(),
-        _ => super::boxed_payload_heap(v),
-    }
-}
 
 /// `(label, property)` pairs that currently have a TEXT, RANGE, or POINT
 /// index. Gram, prefix/equality, and point bytes are charged only for these
@@ -158,55 +140,24 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
     )
 }
 
-fn rel_record_account(props: u64, heaps: u64) -> u64 {
-    OVERHEAD_VERSION + 16 + 4 + props + heaps
+/// Bytes of the compact relationship record (ADR-0063): the version, the
+/// endpoints and the type id, and the packed property record at its exact
+/// length (ADR-0909). Adjacency is not included; the walk and the estimate
+/// charge [`crate::adjacency::adjacency_bytes`] from the out/in maps.
+fn rel_record_account(record_len: u64) -> u64 {
+    OVERHEAD_VERSION + 16 + 4 + record_len
 }
 
-/// Bytes of the compact relationship record (ADR-0063).
-///
-/// A stored `Other` keeps its property vectors even when the keys are
-/// `id`, `amount`, and `ts`. [`PayloadForm`] is that same choice without
-/// interned key ids, so the redo estimate can follow a `SET` without
-/// re-classifying the map. Adjacency is not included; the walk and the
-/// estimate charge [`crate::adjacency::adjacency_bytes`] from the out/in
-/// maps.
-pub(crate) fn payload_form_account(form: &PayloadForm) -> u64 {
-    // Value::logical_bytes: String = 16 + len, Int/Float = 8; the boxed
-    // payloads (ADR-0904) add their heap beside it, as on the node side.
-    let (props, heaps) = match form {
-        PayloadForm::Triple { id, amount, .. } => (
-            str_logical_bytes(id) + amount.logical_bytes() + boxed_prop_heap(amount) + 8,
-            0,
-        ),
-        PayloadForm::Other(props) => (
-            props
-                .values()
-                .map(|v| v.logical_bytes() + boxed_prop_heap(v))
-                .sum(),
-            prop_vec_heap(props.len()),
-        ),
-    };
-    rel_record_account(props, heaps)
+/// The admission estimator's relationship account: properties not yet
+/// stored are priced as the record they would encode to, as
+/// [`live_node_account`] prices a node's.
+fn rel_account(props: &PropertyMap, interner: &Interner) -> u64 {
+    rel_record_account(interner.peek_record_len(props.iter().map(|(k, v)| (k.as_str(), v))))
 }
 
-/// [`payload_form_account`] from the compact live record.
+/// [`rel_account`] from the compact live record.
 pub fn live_rel_account_live(r: &LiveRel) -> u64 {
-    let (props, heaps) = match &r.payload {
-        RelPayload::Triple { id, amount, .. } => (
-            str_logical_bytes(id) + amount.logical_bytes() + boxed_prop_heap(amount) + 8,
-            0,
-        ),
-        RelPayload::Other(p) => (
-            p.iter()
-                .map(|(_, v)| {
-                    let v = v.to_owned();
-                    v.logical_bytes() + boxed_prop_heap(&v)
-                })
-                .sum(),
-            prop_vec_heap(p.len()),
-        ),
-    };
-    rel_record_account(props, heaps)
+    rel_record_account(r.props.record_len())
 }
 
 /// Single accounting core behind [`live_node_account`] and
@@ -397,7 +348,7 @@ pub fn estimate_redo_delta(
     interner: &Interner,
     ops: &[RedoOp],
     lookup_node: impl Fn(NodeId) -> Option<Node>,
-    lookup_rel: impl Fn(RelId) -> Option<PayloadForm>,
+    lookup_rel: impl Fn(RelId) -> Option<Arc<PropertyMap>>,
     node_shape: impl Fn(NodeId) -> ChainShape,
     rel_shape: impl Fn(RelId) -> ChainShape,
     node_bytes: fn(ChainShape) -> u64,
@@ -448,7 +399,7 @@ struct RedoEstimator<'a, LN, LR, NS, RS> {
     lookup_rel: LR,
     /// `None` marks a record the batch deleted.
     nodes: HashMap<NodeId, Option<Node>>,
-    rels: HashMap<RelId, Option<PayloadForm>>,
+    rels: HashMap<RelId, Option<Arc<PropertyMap>>>,
     /// Canonical label-name lists whose set entry this batch mints: the
     /// batch's own view of the label-set table. A set in the committed table
     /// is never charged; a set the batch mints (under a name no dictionary
@@ -464,7 +415,7 @@ struct RedoEstimator<'a, LN, LR, NS, RS> {
 impl<LN, LR, NS, RS> RedoEstimator<'_, LN, LR, NS, RS>
 where
     LN: Fn(NodeId) -> Option<Node>,
-    LR: Fn(RelId) -> Option<PayloadForm>,
+    LR: Fn(RelId) -> Option<Arc<PropertyMap>>,
     NS: Fn(i64) -> ChainShape,
     RS: Fn(i64) -> ChainShape,
 {
@@ -483,11 +434,10 @@ where
                 self.nodes.insert(*id, Some(n));
             }
             RedoOp::CreateRel { id, properties, .. } => {
-                let form = PayloadForm::from_map(self.interner, (**properties).clone().into());
-                self.delta += payload_form_account(&form) as i64
+                self.delta += rel_account(properties, self.interner) as i64
                     + self.rel_shapes.note_span(*id)
                     + self.rel_shapes.step(*id, ChainShape::after_install);
-                self.rels.insert(*id, Some(form));
+                self.rels.insert(*id, Some(Arc::clone(properties)));
             }
             RedoOp::DeleteNode { id } => {
                 // Retained until GC. Mark it so a later op in this batch
@@ -516,12 +466,14 @@ where
                 });
             }
             RedoOp::SetRelProp { id, key, value } => {
-                let interner = self.interner;
-                self.edit_rel(*id, |form| form.set(interner, key, value.clone()));
+                self.edit_rel(*id, |props| {
+                    props.insert(key.clone(), value.clone());
+                });
             }
             RedoOp::RemoveRelProp { id, key } => {
-                let interner = self.interner;
-                self.edit_rel(*id, |form| form.remove(interner, key));
+                self.edit_rel(*id, |props| {
+                    props.remove(key);
+                });
             }
             RedoOp::AddLabels { id, labels } => {
                 if let Some(after) = self.edit_node(*id, |n| {
@@ -606,18 +558,18 @@ where
     }
 
     /// [`edit_node`](Self::edit_node)'s relationship twin.
-    fn edit_rel(&mut self, id: RelId, edit: impl FnOnce(&mut PayloadForm)) {
+    fn edit_rel(&mut self, id: RelId, edit: impl FnOnce(&mut PropertyMap)) {
         let in_batch = self.rels.contains_key(&id);
         let found = match self.rels.get(&id) {
             Some(v) => v.clone(),
             None => (self.lookup_rel)(id),
         };
-        let Some(mut form) = found else { return };
-        let before = payload_form_account(&form);
-        edit(&mut form);
-        let after = payload_form_account(&form);
+        let Some(mut props) = found else { return };
+        let before = rel_account(&props, self.interner);
+        edit(Arc::make_mut(&mut props));
+        let after = rel_account(&props, self.interner);
         self.delta += version_edit(in_batch, before, after, &mut self.rel_shapes, id);
-        self.rels.insert(id, Some(form));
+        self.rels.insert(id, Some(props));
     }
 
     /// Placement only ever grows a span; the caller gets the high-water
@@ -644,51 +596,35 @@ where
 mod tests {
     use std::collections::BTreeMap;
 
+    use relate_core::Value;
+
     use super::*;
 
+    /// The estimator's price of a relationship not yet stored equals the
+    /// live record's charge, and that charge is the record's own bytes over
+    /// the property-less base — for the payment shape as for any other.
     #[test]
-    fn other_that_gains_the_triple_keys_keeps_its_vectors() {
+    fn a_relationship_is_charged_its_packed_record() {
         let interner = Interner::default();
-        let partial = BTreeMap::from([
-            ("id".into(), Value::String("a".into())),
-            ("amount".into(), Value::Int(1)),
-        ]);
-        let mut form = PayloadForm::from_map(&interner, partial.clone());
-        let created = payload_form_account(&form);
-        form.set(&interner, "ts", Value::Int(5));
-        let grown = payload_form_account(&form);
-        assert!(matches!(form, PayloadForm::Other(_)));
-        assert_eq!(
-            grown,
-            created + (prop_vec_heap(3) - prop_vec_heap(2)) + Value::Int(5).logical_bytes()
-        );
-
-        let mut triple = BTreeMap::from([
-            ("id".into(), Value::String("a".into())),
-            ("amount".into(), Value::Int(1)),
-        ]);
-        triple.insert("ts".into(), Value::Int(5));
-        let as_created = PayloadForm::from_map(&interner, triple);
-        assert!(matches!(as_created, PayloadForm::Triple { .. }));
-        assert_eq!(payload_form_account(&as_created) + prop_vec_heap(3), grown);
-
-        let mut stored = RelPayload::from_map(&interner, partial);
-        stored.set(&interner, "ts", Value::Int(5));
-        assert_eq!(stored.form(&interner), form);
-        assert!(matches!(stored, RelPayload::Other(_)));
-
-        let triple_map = BTreeMap::from([
-            ("id".into(), Value::String("b".into())),
-            ("amount".into(), Value::Int(2)),
+        let account = |props: BTreeMap<String, Value>| {
+            let estimated = rel_account(&PropertyMap::from(props.clone()), &interner);
+            let live = LiveRel::from_parts(&interner, 1, 2, "PAID", props);
+            assert_eq!(estimated, live_rel_account_live(&live));
+            (estimated, live.props.record_len())
+        };
+        let (bare, empty_record) = account(BTreeMap::new());
+        assert_eq!(empty_record, 0);
+        let one = BTreeMap::from([("w".into(), Value::Int(5))]);
+        let payment = BTreeMap::from([
+            ("id".into(), Value::String("tx-1".into())),
+            ("amount".into(), Value::Float(1.5)),
             ("ts".into(), Value::Int(9)),
         ]);
-        let mut stored_triple = RelPayload::from_map(&interner, triple_map.clone());
-        let mut form_triple = PayloadForm::from_map(&interner, triple_map);
-        stored_triple.set(&interner, "note", Value::String("x".into()));
-        form_triple.set(&interner, "note", Value::String("x".into()));
-        assert_eq!(stored_triple.form(&interner), form_triple);
-        assert!(matches!(stored_triple, RelPayload::Other(_)));
-        assert!(matches!(form_triple, PayloadForm::Other(_)));
+        for props in [one, payment] {
+            let (charged, record) = account(props);
+            assert!(record > 0);
+            assert_eq!(charged, bare + record);
+        }
     }
 
     #[test]

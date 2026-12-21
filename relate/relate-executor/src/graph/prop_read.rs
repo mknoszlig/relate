@@ -11,20 +11,9 @@ impl Graph {
     }
 
     /// [`Self::rel_prop_at`] with the key already interned.
-    ///
-    /// Invariant: `key` is the name whose interned id is `kid`. The id
-    /// serves a map-form payload, but a `Triple` payload stores its three
-    /// properties as typed fields rather than by id, so it still matches on
-    /// the key text.
-    pub(crate) fn rel_prop_id_at(
-        &self,
-        id: RelId,
-        ts: u64,
-        key: &str,
-        kid: PropKeyId,
-    ) -> Option<Value> {
+    pub(crate) fn rel_prop_id_at(&self, id: RelId, ts: u64, kid: PropKeyId) -> Option<Value> {
         self.rels.get(&id).and_then(|vers| {
-            visible_version(&vers, ts).and_then(|v| v.live.payload.get_by_id(key, kid))
+            visible_version(&vers, ts).and_then(|v| v.live.props.view().get_owned(kid))
         })
     }
 }

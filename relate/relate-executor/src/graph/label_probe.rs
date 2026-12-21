@@ -298,13 +298,15 @@ impl Graph {
     }
 
     /// The type name shared for a VISIBLE relationship at `ts` — the
-    /// version's own `Arc<str>` (one refcount bump, no String build).
+    /// dictionary's own `Arc<str>` (one refcount bump, no String build).
     /// `None` when the rel is not visible: the overlay's shared type
     /// read resolves the batch layer first, so this is the base half.
     pub(crate) fn rel_type_name_shared(&self, id: RelId, ts: u64) -> Option<Arc<str>> {
-        self.rels
+        let type_id = self
+            .rels
             .get(&id)
-            .and_then(|vers| visible_version(&vers, ts).map(|ver| ver.live.type_name_shared()))
+            .and_then(|vers| visible_version(&vers, ts).map(|ver| ver.live.type_id))?;
+        Some(self.rel_type_name(type_id))
     }
 
     /// At most `cap` ids of label `lid`'s `label_index` set, copied under one

@@ -6,8 +6,6 @@
 //! (ids, pins, charging, catalog reads); the seams that install a version,
 //! maintain the indexes/adjacency/counts, and push redo live here.
 
-use std::ops::ControlFlow;
-
 use super::id_vec::IdVec;
 use relate_engine_api::ValueShape;
 use relate_names::PropKeyId;
@@ -175,7 +173,7 @@ impl Graph {
         // "what a seam reports").
         self.note_changed_rel_types(std::iter::once(live.type_id));
         let charge = crate::memory::live_rel_account_live(&live);
-        let ts = live.payload.ts(&self.interner);
+        let ts = live.ts(self.interner.key_id(TS_KEY));
         let (out_side, in_side) = (self.out_side(), self.in_side());
         let out_before = out_side.floor(start);
         let in_before = in_side.floor(end);
@@ -199,10 +197,9 @@ impl Graph {
         // ADR-0439: a created relationship introduces its constrained
         // tuple(s); relationship constraints have no backing-index postings.
         // The map's scope decides whether the relationship can change one.
-        // Its key ids resolve before the scope probe takes the map lock
-        // (interner shard read, then map lock — never the reverse).
-        let key_ids = live.payload.key_ids(&self.interner);
-        let edit = self.tracked_rel_edit(id, |scope| scope.touches_rel(live.type_id, &key_ids));
+        let edit = self.tracked_rel_edit(id, |scope| {
+            scope.touches_rel(live.type_id, live.props.iter().map(|(kid, _)| kid))
+        });
         self.finish_rel_edit(edit, id, Some(&live));
         let before_shape = self.rel_chain_shape(id);
         let reused_rel_id = before_shape != crate::memory::ChainShape::Absent;
@@ -361,46 +358,42 @@ impl Graph {
         let mut r = self
             .cow_rel(id)
             .expect("a live relationship has a copy-on-write version");
-        let old_ts = r.payload.ts(&self.interner);
+        let old_ts = r.ts(self.interner.key_id(TS_KEY));
         let start = r.start;
         let end = r.end;
         let type_id = r.type_id;
         let xmax = self.tombstone_ts();
-        // ADR-0864: what the payload's counts looked like before the edit.
-        let counted_before = self.rel_edit_before(&r.payload, key);
         // ADR-0687's property-edit rule: the key the edit touched beside the
         // rel type. A set interns its key; a removal resolves the id without
-        // minting and reports it only when the interner holds an id for a
-        // key the payload carried. A Triple payload answers its three
-        // structural field names (`id`, `amount`, `ts`) without the
-        // interner — `from_map` stores the shape and interns nothing — so
-        // removing one finds a carried value under a name with no id, and
-        // the id-keyed stamp table has nothing to record for it. The
-        // removal itself proceeds below either way.
-        let (key_id, prop_changed, op, props_set) = if value.is_null() {
-            let carried = r.payload.get(&self.interner, key).is_some();
-            let kid = carried.then(|| self.interner.key_id(key)).flatten();
-            r.payload.remove(&self.interner, key);
-            (
-                kid,
-                carried,
-                RedoOp::remove_rel_prop(id, key.to_string()),
-                0i64,
-            )
+        // minting and reports it only when the live version carried the key.
+        let key_id = if value.is_null() {
+            self.interner
+                .key_id(key)
+                .filter(|&kid| r.props.view().get(kid).is_some())
         } else {
-            let kid = Some(self.interner.intern_key(key));
-            r.payload.set(&self.interner, key, value.clone());
-            (
-                kid,
-                true,
-                RedoOp::set_rel_prop(id, key.to_string(), value.clone()),
-                1,
-            )
+            Some(self.interner.intern_key(key))
         };
+        // ADR-0864: the key's shape on the row before and after the edit.
+        let shape_before = key_id
+            .and_then(|kid| r.props.view().get(kid))
+            .and_then(|v| ValueShape::of_value(&v.to_owned()));
+        let shape_after = ValueShape::of_value(&value);
+        let (op, props_set) = if value.is_null() {
+            if let Some(kid) = key_id {
+                r.props.remove(kid);
+            }
+            (RedoOp::remove_rel_prop(id, key.to_string()), 0i64)
+        } else {
+            r.props
+                .set(key_id.expect("a set interns its key id"), value.clone());
+            (RedoOp::set_rel_prop(id, key.to_string(), value.clone()), 1)
+        };
+        if let Some(kid) = key_id {
+            self.rel_prop_changed(kid, shape_before, shape_after);
+        }
         self.note_changed_keys(key_id);
         self.note_changed_rel_types(std::iter::once(type_id));
-        self.rel_payload_edited(counted_before, &r.payload, key);
-        let new_ts = r.payload.ts(&self.interner);
+        let new_ts = r.ts(self.interner.key_id(TS_KEY));
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain, never re-read it from the map.
         self.finish_rel_edit(keys, id, Some(&r));
@@ -430,7 +423,7 @@ impl Graph {
         self.rel_index_add(id);
         // ADR-0781: dirty-mark only relationship fulltext slots covering both
         // this type and this property, strictly after install.
-        if prop_changed {
+        if key_id.is_some() {
             self.fulltext_note_write(
                 relate_model::EntityKind::Relationship,
                 &[type_id],
@@ -468,22 +461,14 @@ impl Graph {
             // ADR-0687's delete rule: the dying version's type and
             // property-key ids while they still exist (`token_changes`'s
             // "what a seam reports") — no later walk recovers them.
-            let mut changed_keys: Vec<PropKeyId> = Vec::new();
-            // The walk is the full set: the visitor never breaks, so its
-            // flow continues after every key id.
-            let walk = live.payload.key_ids(&self.interner).for_each(|kid| {
-                changed_keys.push(kid);
-                ControlFlow::Continue(())
-            });
-            debug_assert!(walk.is_continue());
             self.note_changed_rel_types(std::iter::once(type_id));
-            self.note_changed_keys(changed_keys);
+            self.note_changed_keys(live.props.iter().map(|(kid, _)| kid));
             // LABS-370: the pair counts are exact (the counting operator
             // answers from them), so a delete leaves its (start-label, type,
             // end-label) triples — the mirror of the create-path bump.
             self.bump_rel_stats(start, type_id, end, CountDelta::Remove);
             // ADR-0864: the row and its property values leave the counts.
-            self.rel_row_removed(&live.payload);
+            self.rel_row_removed(live);
             (start, end, type_id)
         };
         let (start, end, type_id) = deleted;

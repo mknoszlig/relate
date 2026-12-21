@@ -91,9 +91,9 @@ The live store is the source of query execution. Parquet is a snapshot
 of already-committed state, not a file the matcher scans.
 
 **Records.** Labels, relationship types, and property keys are interned.
-A live node is interned label ids plus a compact property list. A
-relationship payload is either a compact list or a fixed three-key
-shape (`id` / `amount` / `ts`) used by the fraud graph. Public
+A live node is interned label ids plus a packed property record
+(ADR-0909); a live relationship is its endpoints, its type id and the
+same packed record, its type name read through the dictionary. Public
 `Node` / `Relationship` maps are materialized at `node_at` / `rel_at`,
 checkpoint encode, and overlay copy-on-write.
 

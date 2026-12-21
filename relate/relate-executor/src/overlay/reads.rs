@@ -641,7 +641,7 @@ impl ExecGraph<'_> {
             self.rel_prologue(id, |r| r.properties().get(text).cloned())
                 .resolve(None, || {
                     self.prop_key_id_resolved(text, *token)
-                        .and_then(|kid| self.base.rel_prop_id_at(id, self.snapshot_ts(), text, kid))
+                        .and_then(|kid| self.base.rel_prop_id_at(id, self.snapshot_ts(), kid))
                 })
         })
     }

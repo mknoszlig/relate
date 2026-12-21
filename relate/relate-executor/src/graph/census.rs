@@ -205,18 +205,10 @@ impl Graph {
             c.rel_chain_bytes += memory::chain_bytes(vers.shape(), super::rel_version_stride());
             for v in vers.iter() {
                 c.rel_record_bytes += memory::live_rel_account_live(v.live);
-                match &v.live.payload {
-                    crate::store::RelPayload::Triple { id, .. } => {
-                        c.rel_props += 3;
-                        c.rel_string_bytes += id.len() as u64;
-                    }
-                    crate::store::RelPayload::Other(props) => {
-                        for (_kid, value) in props.view().iter() {
-                            c.rel_props += 1;
-                            if let ValueRef::Str(s) = value {
-                                c.rel_string_bytes += s.len() as u64;
-                            }
-                        }
+                for (_kid, value) in v.live.props.view().iter() {
+                    c.rel_props += 1;
+                    if let ValueRef::Str(s) = value {
+                        c.rel_string_bytes += s.len() as u64;
                     }
                 }
             }

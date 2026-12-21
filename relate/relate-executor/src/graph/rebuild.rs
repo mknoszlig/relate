@@ -149,13 +149,14 @@ impl Graph {
         let mut live_rows = 0;
         self.rels
             .for_each(|_, vers| live_rows += usize::from(live_version(vers).is_some()));
+        let ts_key = self.interner.key_id(crate::store::TS_KEY);
         let mut rows: Vec<RelRow> = Vec::with_capacity(live_rows);
         self.rels.for_each(|id, vers| {
             let Some(ver) = live_version(vers) else {
                 return;
             };
             let live = &ver.live;
-            let ts = live.payload.ts(&self.interner);
+            let ts = live.ts(ts_key);
             rows.push(RelRow {
                 id,
                 start: live.start,
