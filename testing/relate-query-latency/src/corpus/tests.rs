@@ -190,6 +190,10 @@ fn every_lane(sf: ScaleFactor) -> Vec<Lane> {
                 workload: StoreWorkload::NestedBodies,
                 graph: graph_opts(sf),
             },
+            Workload::StartSelection => Lane::GraphStore {
+                workload: StoreWorkload::StartSelection,
+                graph: graph_opts(sf),
+            },
         })
         .collect()
 }
@@ -266,6 +270,7 @@ fn each_lanes_default_timeout_reads_its_own_facts() {
                 Workload::AggStress => super::AGG_STRESS_TIMEOUT,
                 Workload::EquiJoin => super::EQUI_JOIN_TIMEOUT,
                 Workload::NestedBodies => super::NESTED_BODIES_TIMEOUT,
+                Workload::StartSelection => super::START_SELECTION_TIMEOUT,
             };
             assert_eq!(
                 lane.default_timeout(),

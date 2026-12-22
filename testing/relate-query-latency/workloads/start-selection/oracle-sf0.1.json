@@ -1,0 +1,59 @@
+{
+ "_source": {
+  "what": "Oracle answers for the start-selection workload at SF0.1. The queries are IN-HOUSE (no upstream query of this form exists), so the value is the answer this build returns over the pinned graph-benchmark-ldbc SF0.1 store, verified by execution 2026-12-22. All five entries answer the same row.",
+  "data": "the pinned graph-benchmark-ldbc store at SF0.1 (CC BY 4.0; workloads/graph-benchmark-ldbc/data.sha256)",
+  "why": "an engine-self oracle: five spellings of one question must agree, whichever node the walk starts from",
+  "regenerate": "re-freezing the graph-benchmark-ldbc data set regenerates this file: run the lane, review the answer, re-record",
+  "verified": "2026-12-22, by execution over the graph-benchmark-ldbc SF0.1 store: ten posts, each in one forum, three distinct forums"
+ },
+ "s01-anonymous-indexed-node": {
+  "rows": [
+   {
+    "pairs": 10,
+    "forums": 3
+   }
+  ],
+  "order_sensitive": false,
+  "query_sha256": "82ec94ff9e38330b2e295542d87b3e15b3af1f6c7bf93a950a6e787a39dded2b"
+ },
+ "s02-named-indexed-node": {
+  "rows": [
+   {
+    "pairs": 10,
+    "forums": 3
+   }
+  ],
+  "order_sensitive": false,
+  "query_sha256": "5c5ab491aeaeaa4889ced92771c2a76ae17c9fa568cbc954fc42c336a97fae2a"
+ },
+ "s03-element-id-unlabeled": {
+  "rows": [
+   {
+    "pairs": 10,
+    "forums": 3
+   }
+  ],
+  "order_sensitive": false,
+  "query_sha256": "16d3072c95cd042dc50d79d1ff18e788c9aa950620e0729f56944eb0438a9e48"
+ },
+ "s04-element-id-labeled": {
+  "rows": [
+   {
+    "pairs": 10,
+    "forums": 3
+   }
+  ],
+  "order_sensitive": false,
+  "query_sha256": "fc8249f45bbaf866fd579ac1d92d2b6865a9168a26b8590754c548dc7c34254f"
+ },
+ "s05-lookup-in-its-own-match": {
+  "rows": [
+   {
+    "pairs": 10,
+    "forums": 3
+   }
+  ],
+  "order_sensitive": false,
+  "query_sha256": "f874585ec1b807190e641cc8af44dde71de68464af6ee9c2f815f711db937089"
+ }
+}

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 
 mod groups;
 mod key_stats;
@@ -251,6 +251,16 @@ pub trait PatternStats {
         property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64>;
+
+    /// Nodes one `WHERE` conjunct names by identity on `var`
+    /// (`id(var)`, `elementId(var)` or `var` itself, under `=` or `IN`).
+    /// An id lookup needs no label and no index, so neither is an argument. `conjunct` is the raw predicate; `None` means it
+    /// compares no identity of `var` or its bound has no value yet, not
+    /// zero nodes.
+    fn id_rows(&self, var: &SmallName, conjunct: &Expr) -> Option<u64> {
+        let _ = (var, conjunct);
+        None
+    }
 
     /// Hits of a comparison predicate (`<`, `<=`, `>`, `>=`) on a RANGE
     /// index for `(label, property)` — the range window (ADR-0486). The

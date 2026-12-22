@@ -75,8 +75,9 @@ fn an_unbounded_temporal_posting_keeps_the_scan_path() {
 /// (`leaf_seek`/`serve`/`lookup_range`), so the node-store reads
 /// collapse from the whole-label scan the unpriced side paid (one read
 /// per `P` candidate) to the index-selected work — the window's four
-/// served candidates plus the four bound-start re-reads the suffix
-/// hand-off pays — with the rows identical to the scan path's.
+/// served candidates, which the suffix hand-off resumes from without
+/// reading them again — with the rows identical to the scan
+/// path's.
 #[test]
 fn a_range_window_start_counts_the_index_selected_reads() {
     let g = range_start_graph("x", &(0..100).map(Value::Int).collect::<Vec<_>>());
@@ -100,8 +101,8 @@ fn a_range_window_start_counts_the_index_selected_reads() {
     let sought = exec_cypher(&g, query);
     assert_eq!(
         take_node_reads(),
-        8,
-        "the window's four index-served candidates plus the four bound-start re-reads the suffix hand-off pays"
+        4,
+        "the window's four index-served candidates, each read once"
     );
     assert_eq!(
         sought.rows, scan.rows,

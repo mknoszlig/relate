@@ -2,8 +2,9 @@
 //! RPQ workload, the in-house fraud QPP suite, the translated LDBC SNB BI
 //! analytics workload, the verified UK railway graph workload, the
 //! in-house agg-stress aggregation workload, the in-house equi-join
-//! workload, and the in-house nested-bodies workload — the first, third,
-//! fifth, sixth and seventh executed beside the
+//! workload, the in-house nested-bodies workload, and the in-house
+//! start-selection workload — the first, third,
+//! fifth, sixth, seventh and eighth executed beside the
 //! graph-benchmark-ldbc lane over the same store machinery, the second
 //! over generated and fixture graphs, the fourth over its own imported
 //! graph.
@@ -12,8 +13,8 @@
 //!
 //! - [`Workload`] names a directory under `workloads/`, its
 //!   sub-directories ([`Workload::query_dirs`]) and what it runs on (the
-//!   graph-benchmark-ldbc store for `pathdb`, `snb-bi`, `agg-stress`, `equi-join` and
-//!   `nested-bodies`,
+//!   graph-benchmark-ldbc store for `pathdb`, `snb-bi`, `agg-stress`, `equi-join`,
+//!   `nested-bodies` and `start-selection`,
 //!   generated or fixture graphs for `fraud-qpp` — whose oracle and checks live in
 //!   `fraud` — and the workload's own imported graph for `ukrailway`);
 //! - this root module owns the query-file side of the format:
@@ -44,7 +45,8 @@
 //!   agg-stress, LABS-733's measuring net for the planned chunk-native
 //!   streaming fold; equi-join, LABS-1531's measuring net for the
 //!   planned hash-join operator; nested-bodies, REL8-3031's measuring
-//!   net for the nested-body call shapes) — so the runner's lane match is a
+//!   net for the nested-body call shapes; start-selection, the net for
+//!   where a pattern walk starts) — so the runner's lane match is a
 //!   one-line delegation per arm;
 //! - `runner::run_corpus` executes every entry under the watchdog —
 //!   `ok` runs and is answer-checked where an oracle exists, `kept` is
@@ -105,6 +107,7 @@ mod pathdb;
 mod report;
 mod runner;
 mod snbbi;
+mod start_selection;
 mod ukrailway;
 
 pub use fraud::{fraud_oracle, FraudCheck};
@@ -220,6 +223,11 @@ macro_rules! spell_workloads {
 /// timings and never gates on them.
 const NESTED_BODIES_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The start-selection lane's own flat per-entry default: every entry is a
+/// handful of lookups, and even a walk from the wrong end finishes well
+/// under a second. The bound only catches a runaway.
+const START_SELECTION_TIMEOUT: Duration = Duration::from_secs(10);
+
 spell_workloads! {
     Pathdb(
         "The 142 translated PathDB RPQs plus the 65-restrictor matrix,"
@@ -256,6 +264,11 @@ spell_workloads! {
         " CALL subquery, a query-bodied local function and a local procedure,"
         " all answering the same sum over one real stream)."
     ) = "nested-bodies";
+    StartSelection(
+        "The five in-house start-selection queries over the graph-benchmark-ldbc store"
+        " (one question whose far node is known by id or by an indexed"
+        " property, in five spellings that must all start there)."
+    ) = "start-selection";
 }
 
 impl Workload {
@@ -271,14 +284,14 @@ impl Workload {
     /// tests), so no call site re-spells the convention and no workload
     /// is told a file that does not exist. Both conventions are stated
     /// here: the one-size data sets (ukrailway, fraud-qpp) keep a single
-    /// `workloads/<name>/oracle.json`, while the three scale-table
+    /// `workloads/<name>/oracle.json`, while the scale-table
     /// workloads resolve `workloads/<name>/oracle-sf<SF>.json`. pathdb
     /// and snb-bi answer against recorded params and seeds rather than a
     /// rows table, so they have no oracle at all.
     pub(crate) fn oracle_path(self, sf: ScaleFactor) -> Option<PathBuf> {
         match self {
             Self::Ukrailway | Self::FraudQpp => Some(self.dir().join("oracle.json")),
-            Self::AggStress | Self::EquiJoin | Self::NestedBodies => {
+            Self::AggStress | Self::EquiJoin | Self::NestedBodies | Self::StartSelection => {
                 Some(self.scale_table("oracle", sf))
             }
             Self::Pathdb | Self::SnbBi => None,
@@ -298,9 +311,11 @@ impl Workload {
             Self::Pathdb | Self::FraudQpp => {
                 relate::PreviewFeatures::none().with_feature(relate::PreviewFeature::SimplePathMode)
             }
-            Self::SnbBi | Self::Ukrailway | Self::AggStress | Self::EquiJoin => {
-                relate::PreviewFeatures::none()
-            }
+            Self::SnbBi
+            | Self::Ukrailway
+            | Self::AggStress
+            | Self::EquiJoin
+            | Self::StartSelection => relate::PreviewFeatures::none(),
         }
     }
 
@@ -325,7 +340,8 @@ impl Workload {
             | Self::Ukrailway
             | Self::AggStress
             | Self::EquiJoin
-            | Self::NestedBodies => &["queries"],
+            | Self::NestedBodies
+            | Self::StartSelection => &["queries"],
         }
     }
 }
@@ -549,6 +565,8 @@ pub enum StoreWorkload {
     EquiJoin,
     /// The in-house nested-body queries (local callables, `CALL`).
     NestedBodies,
+    /// The in-house start-selection queries.
+    StartSelection,
 }
 
 impl StoreWorkload {
@@ -559,6 +577,7 @@ impl StoreWorkload {
             Self::AggStress => Workload::AggStress,
             Self::EquiJoin => Workload::EquiJoin,
             Self::NestedBodies => Workload::NestedBodies,
+            Self::StartSelection => Workload::StartSelection,
         }
     }
 }
@@ -665,6 +684,10 @@ impl Lane {
                 workload: StoreWorkload::NestedBodies,
                 ..
             } => NESTED_BODIES_TIMEOUT,
+            Self::GraphStore {
+                workload: StoreWorkload::StartSelection,
+                ..
+            } => START_SELECTION_TIMEOUT,
         }
     }
 

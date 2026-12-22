@@ -35,7 +35,7 @@ use crate::pattern_walk::{
 use crate::row::Row;
 
 use super::far_probe::FarProbe;
-use super::pivot::{self, cheapest_start_expansion, choose_start, match_backward};
+use super::pivot::{self, cheapest_start_expansion, choose_start, walk_from_pivot, WalkPivot};
 use super::predicate_spec;
 use super::pushdown::Residual;
 use super::rel_seek::{first_rel_seek, RelSeek};
@@ -264,7 +264,9 @@ pub(crate) fn match_resolved_path(
         rel_filters,
     };
     match selection {
-        Some(Selection::Pivot((k, id))) => match_backward(&pm, k, k, id, row, used, sink),
+        Some(Selection::Pivot((idx, id))) => {
+            walk_from_pivot(&pm, WalkPivot { idx, id }, row, used, sink)
+        }
         Some(Selection::Cheapest(k)) => cheapest_start_expansion(&pm, k, row, used, sink),
         None => match_node(&pm, 0, row, used, forced, 0, sink),
     }

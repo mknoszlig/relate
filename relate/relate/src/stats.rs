@@ -212,6 +212,11 @@ impl PatternStats for GraphPatternStats<'_> {
             .equality_rows(label, property, value)
     }
 
+    /// The id lookup's price rides the same delegation.
+    fn id_rows(&self, var: &SmallName, conjunct: &Expr) -> Option<u64> {
+        relate_executor::GraphStats::new(self.graph, self.params).id_rows(var, conjunct)
+    }
+
     /// ADR-0486: the range window rides the same delegation — without
     /// this forward the plan path answered the trait's default `None`
     /// and every live plan kept the label-count pricing (the

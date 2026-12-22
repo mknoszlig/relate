@@ -328,6 +328,16 @@ enum CorpusCommand {
         #[command(flatten)]
         data: DataLaneArgs,
     },
+    /// The in-house start-selection queries (a far node known by id or by
+    /// an indexed property) over the graph-benchmark-ldbc store.
+    StartSelection {
+        #[command(flatten)]
+        run: CorpusRunArgs,
+        #[command(flatten)]
+        graph_benchmark_ldbc: GraphBenchmarkLdbcStoreArgs,
+        #[command(flatten)]
+        data: DataLaneArgs,
+    },
 }
 
 impl CorpusCommand {
@@ -373,6 +383,16 @@ impl CorpusCommand {
                 data,
             } => store_lane(
                 StoreWorkload::NestedBodies,
+                run,
+                graph_benchmark_ldbc,
+                &data,
+            ),
+            Self::StartSelection {
+                run,
+                graph_benchmark_ldbc,
+                data,
+            } => store_lane(
+                StoreWorkload::StartSelection,
                 run,
                 graph_benchmark_ldbc,
                 &data,

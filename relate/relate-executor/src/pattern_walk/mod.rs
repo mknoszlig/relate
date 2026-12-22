@@ -123,7 +123,7 @@ pub(crate) use binds::{
     memoized_path_rung, node_bind_name, SeatPrefixes,
 };
 pub(crate) use candidates::{
-    admitted, extract_id_bounds, id_fn_conversion, leaf_seek, node_candidate_stream,
+    admitted, extract_id_bounds, id_fn_conversion, ids_seek_rows, leaf_seek, node_candidate_stream,
     node_candidate_stream_streaming, node_candidates, node_candidates_capped,
     node_candidates_for_want, point_candidates_capped, Admitted, CandidateStream, Capped, IdBounds,
     IdConversion, Seek, ServedIds,

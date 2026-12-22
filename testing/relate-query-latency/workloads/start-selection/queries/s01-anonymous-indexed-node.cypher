@@ -1,0 +1,9 @@
+// s01: the far node has no variable and is known only by its indexed ID, a value
+// the UNWIND supplies per row
+// source: IN-HOUSE (2026-12-22), written for the start-selection workload over
+// the pinned graph-benchmark-ldbc SF0.1 store (see the workload README)
+// oracle: oracle-sf0.1.json — the single row, identical for the five
+// status: ok at SF0.1 (1 row, 2026-12-22)
+UNWIND [3, 32484, 32693, 32756, 32782, 32833, 32843, 32903, 33041, 33042] AS id
+MATCH (f:Forum)-[:containerOf]->(:Post {ID: id})
+RETURN count(*) AS pairs, count(DISTINCT f) AS forums

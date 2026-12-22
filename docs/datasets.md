@@ -1503,6 +1503,19 @@ graph-benchmark-ldbc lane in `testing/relate-query-latency/workloads/`:
   timings and never gates on them; the ratio guard over the same five
   shapes is `relate/relate/tests/integration/nested_body_shapes.rs`.
 
+- **start-selection** — five IN-HOUSE queries over the SAME pinned
+  graph-benchmark-ldbc store, the measuring net for where a pattern walk
+  starts: each asks which forums contain ten given posts
+  (`(:Forum)-[:containerOf]->(:Post)`, 13,750 forums and 135,701 posts)
+  through a different spelling — the post anonymous or named with an
+  inline `{ID: …}`, unlabeled or labeled with `elementId(…) = …`, and the
+  hand rewrite that looks the post up in its own `MATCH`. All five answer
+  the same row, recorded in
+  `workloads/start-selection/oracle-sf<SF>.json` (SF0.1 only). The lane's
+  own flat 10 s per-entry timeout applies at every scale factor. The plan
+  shape is gated by
+  `relate/relate/tests/integration/start_selection_plan_shape.rs`.
+
 Every query file carries one machine-read `// status:` marker that the
 run gates on:
 
@@ -1530,6 +1543,7 @@ cargo run --release -p relate-query-latency -- corpus ukrailway
 cargo run --release -p relate-query-latency -- corpus agg-stress --sf 0.1
 cargo run --release -p relate-query-latency -- corpus equi-join --sf 0.1
 cargo run --release -p relate-query-latency -- corpus nested-bodies --sf 0.1
+cargo run --release -p relate-query-latency -- corpus start-selection --sf 0.1
 # the gated SF0.1 pathdb and snb-bi corpus tests (load the graph-benchmark-ldbc SF0.1 graph):
 RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus pathdb
 RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus snb_bi
@@ -1541,6 +1555,8 @@ RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --tes
 RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus equi_join
 # the gated nested-bodies corpus test (same graph; the lane opens its store with the local-callables preview):
 RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus nested_bodies
+# the gated start-selection corpus test (same graph):
+RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus start_selection
 # every corpus file plans, no data needed (normal test lane):
 cargo test -p relate-query-latency --test corpus
 ```
@@ -1560,12 +1576,13 @@ silently ignored knob. The workload is required (there is no default).
 | `agg-stress` | The five in-house aggregation-stress queries over the graph-benchmark-ldbc store (LABS-733) | `--sf`, `--store`, `--data`, `--offline` |
 | `equi-join` | The three in-house equi-join queries over the graph-benchmark-ldbc store (LABS-1531) | `--sf`, `--store`, `--data`, `--offline` |
 | `nested-bodies` | The five in-house nested-body queries (inline expression, expression function, `CALL` subquery, query function, procedure) over the graph-benchmark-ldbc store | `--sf`, `--store`, `--data`, `--offline` |
+| `start-selection` | The five in-house start-selection queries (a far node known by id or by an indexed property) over the graph-benchmark-ldbc store | `--sf`, `--store`, `--data`, `--offline` |
 
 Flags every workload takes:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--timeout <SECS>` | `10` s at SF0.1 and `20` s at SF1 for pathdb and snb-bi, `10` s for fraud-qpp, `30` s for ukrailway, `60` s for agg-stress, `30` s for equi-join, `60` s for nested-bodies | Per-entry timeout; a timed-out `ok` entry fails the run (the ratchet), a timeout of anything else is a recorded outcome. ukrailway's r02 entry runs in about 0.65 s (it was ~3.5 min before the GPM walk refactor), agg-stress's slowest entry is tens-of-seconds (a02, 15.3 s) and equi-join's headline is product-dominated and machine-sensitive (e03, 7.2 s measured, the same shape's next bound at 59.6 s), so their lane defaults are their own |
+| `--timeout <SECS>` | `10` s at SF0.1 and `20` s at SF1 for pathdb and snb-bi, `10` s for fraud-qpp, `30` s for ukrailway, `60` s for agg-stress, `30` s for equi-join, `60` s for nested-bodies, `10` s for start-selection | Per-entry timeout; a timed-out `ok` entry fails the run (the ratchet), a timeout of anything else is a recorded outcome. ukrailway's r02 entry runs in about 0.65 s (it was ~3.5 min before the GPM walk refactor), agg-stress's slowest entry is tens-of-seconds (a02, 15.3 s) and equi-join's headline is product-dominated and machine-sensitive (e03, 7.2 s measured, the same shape's next bound at 59.6 s), so their lane defaults are their own |
 | `--repeats <N>` | `2` | Extra timed executions of entries faster than 1.5 s, for the `min_ms`/`med_ms` columns (`0` measures once) |
 | `--out <PATH>` | `target/query-latency/report-corpus-<workload>[-sf<SF>].json` | Report JSON path; the table always prints to stdout |
 

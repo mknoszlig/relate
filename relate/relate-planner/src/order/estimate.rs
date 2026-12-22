@@ -89,7 +89,8 @@ pub fn plain_limit_declines_mixed_union(
 }
 
 /// One canonical endpoint ladder (LABS-351): a bound variable is one
-/// row, then the best measured index signal (equality, the range window,
+/// row, then the nodes an identity comparison names, then
+/// the best measured index signal (equality, the range window,
 /// CONTAINS, then label rows), then the unmeasured rank sentinels.
 /// Measured counts and rank sentinels share one ordered scale (the
 /// constants are ordered, `direction_cost` compares them directly), so
@@ -187,6 +188,11 @@ pub fn endpoint_estimate<'a>(
     if endpoint_bound(node, bound) {
         return Estimate::Measured(1);
     }
+    // An identity comparison ranks above every index level, as the
+    // executor's funnel ranks its ids seek first.
+    if let Some(rows) = id_hits(node, where_conjuncts.clone(), stats) {
+        return Estimate::Measured(u128::from(rows));
+    }
     // The conjunct view feeds the three where-clause levels (the seek
     // pick's window arm, CONTAINS, the default selectivity table); it is
     // cloned for all but the last, never collected — this runs once per (pattern, row) in the
@@ -201,6 +207,21 @@ pub fn endpoint_estimate<'a>(
         .or_else(|| contains_hits(node, where_conjuncts.clone(), stats))
         .or_else(|| label_rung(node, where_conjuncts, stats))
         .unwrap_or_else(|| Estimate::Rank(unmeasured_rows(node)))
+}
+
+/// The identity level: the fewest nodes any conjunct names by
+/// id on this element. Label-free, so an unlabeled element is priced too.
+/// `USING SCAN` declines it: the funnel serves no seek under the hint.
+fn id_hits<'a>(
+    node: &NodePattern,
+    where_conjuncts: impl IntoIterator<Item = &'a Expr>,
+    stats: &dyn PatternStats,
+) -> Option<u64> {
+    let var = node.variable.as_ref().filter(|_| !node.force_scan)?;
+    where_conjuncts
+        .into_iter()
+        .filter_map(|expr| stats.id_rows(var, expr))
+        .min()
 }
 
 /// A pick's estimate: the index's own count is a measurement; a complete

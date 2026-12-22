@@ -176,7 +176,9 @@ pub(super) fn forced_pivot_expansion(
             continue;
         }
         // The walk phase, through the one wrapper — inclusive of its nested phases.
-        crate::ctx::phase_walk(|| match_backward(pm, k, k, id, row2, used.clone(), sink))?;
+        crate::ctx::phase_walk(|| {
+            walk_from_pivot(pm, WalkPivot { idx: k, id }, row2, used.clone(), sink)
+        })?;
         if sink.halted() {
             break;
         }
@@ -292,7 +294,7 @@ fn select_start_plan(
     // of the bound pivot and the cheapest arm alike.
     let est0 = element_estimate(stats, path, bound, conjuncts.iter(), 0);
     let Some((k, _)) = (1..path.nodes.len())
-        .filter(|&k| path.nodes[k].variable.is_some() && prefix_plain(path, k))
+        .filter(|&k| prefix_plain(path, k))
         .map(|k| (k, element_estimate(stats, path, bound, conjuncts.iter(), k)))
         // Strictly fewer rows than element 0: the basis only orders
         // candidates priced alike (R1), it never admits a dearer one.
@@ -333,10 +335,11 @@ fn select_start_plan(
     }
 }
 
-/// Whether any eligible unbound labeled node in `path` has an inline property
-/// map, inline `WHERE`, or clause `WHERE` property predicate referencing a
-/// variable already bound in `row` (which can supply row-derived index seeks
-/// and alter per-row cardinality estimates).
+/// Whether any eligible unbound node in `path` has a predicate whose price
+/// depends on a variable already bound in `row`: on a labeled node an inline
+/// property map, inline `WHERE`, or clause `WHERE` property predicate (a
+/// row-derived index seek), on any node a clause `WHERE` identity comparison
+/// (a row-derived id lookup, which needs no label).
 fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row: &Row) -> bool {
     if row.is_empty() {
         return false;
@@ -344,12 +347,10 @@ fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row:
     let entry_bound = row_bound(row);
     let mut refs: HashSet<String> = HashSet::new();
     for (k, np) in path.nodes.iter().enumerate() {
-        if k > 0 && (np.variable.is_none() || !prefix_plain(path, k)) {
+        if k > 0 && !prefix_plain(path, k) {
             continue;
         }
-        if np.labels.is_empty() {
-            continue;
-        }
+        let labeled = !np.labels.is_empty();
         if np
             .variable
             .as_ref()
@@ -360,6 +361,7 @@ fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row:
         for expr in [np.properties.as_ref(), np.where_clause.as_ref()]
             .into_iter()
             .flatten()
+            .filter(|_| labeled)
         {
             refs.clear();
             crate::eval::expr_vars(expr, &mut refs);
@@ -369,7 +371,9 @@ fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row:
         }
         if let Some(var) = np.variable.as_ref() {
             for expr in conjuncts {
-                if !conjunct_prices_var_property(expr, var) {
+                let prices = (labeled && conjunct_prices_var_property(expr, var))
+                    || relate_ir::identity_comparison(expr, var).is_some();
+                if !prices {
                     continue;
                 }
                 refs.clear();
@@ -400,8 +404,8 @@ fn conjunct_prices_var_property(expr: &Expr, var: &relate_names::SmallName) -> b
 }
 
 /// The one start-selection ranker (ADR-0351/LABS-351, ADR-0350): every
-/// eligible element — a variable present, the prefix `rels[..k]` plain
-/// ([`prefix_plain`]) — is scored by the planner's one canonical endpoint
+/// eligible element — the prefix `rels[..k]` plain ([`prefix_plain`]),
+/// named or anonymous — is scored by the planner's one canonical endpoint
 /// ladder ([`relate_planner::endpoint_estimate`] over [`GraphStats`]): a
 /// bound variable is 1, then the best measured index signal (RANGE
 /// equality hits, the RANGE comparison window of ADR-0486, TEXT CONTAINS
@@ -410,10 +414,10 @@ fn conjunct_prices_var_property(expr: &Expr, var: &relate_names::SmallName) -> b
 /// element 0's `est0`; a row-bound winner is the bound pivot (its
 /// estimate is exactly one candidate under the bound view, ADR-0350's
 /// rewind-free start, after its first hop's degree scaling — LABS-351,
-/// q30), any other winner is the cheapest start. Only elements carrying a
-/// variable are eligible: the start element's row binding is what
-/// short-circuits the suffix walk's re-enumeration (`match_node`'s bound
-/// arm), and an anonymous element cannot provide it. The compound inputs
+/// q30), any other winner is the cheapest start. The start element needs no
+/// variable: the backward walker carries the chosen node ([`WalkPivot`])
+/// to the suffix hand-off, which resumes from that node instead of
+/// re-enumerating the element. The compound inputs
 /// — stats, the bound view, the residual conjuncts — arrive derived once
 /// per row from [`choose_start`]; element 0's price (`est0`) derives here,
 /// once. `None` keeps today's
@@ -514,6 +518,26 @@ pub(super) fn pattern_self_contained(path: &PathPattern, row: &Row) -> bool {
         })
 }
 
+/// The element a backward walk started from and the node chosen for it,
+/// carried through the prefix so the suffix resumes from exactly that node.
+#[derive(Clone, Copy)]
+pub(super) struct WalkPivot {
+    pub(super) idx: usize,
+    pub(super) id: NodeId,
+}
+
+/// Walk the whole path from a chosen pivot (its binding, if it has a name,
+/// already in `row`): the prefix backward, then the suffix forward.
+pub(super) fn walk_from_pivot(
+    pm: &PathMatch<'_, '_>,
+    pivot: WalkPivot,
+    row: Row,
+    used: UsedRels,
+    sink: &mut dyn BindingSink,
+) -> Result<()> {
+    match_backward(pm, pivot.idx, pivot, pivot.id, row, used, sink)
+}
+
 /// ADR-0350: the backward walker for a pivot's prefix. From the bound node
 /// at `idx` (its binding already in `row`, id `from`), traverse
 /// `path.rels[idx - 1]` one single-hop rel at a time with the direction
@@ -521,15 +545,15 @@ pub(super) fn pattern_self_contained(path: &PathPattern, row: &Row) -> bool {
 /// indices so `bind_named_path` and the `__node0`/`__trail{i}` keys stay
 /// correct (that is why this walker exists instead of a reversed pattern).
 /// At `idx - 1 == 0` the prefix is complete and the suffix forward walk
-/// (`match_node` at `pivot`, which sees the pivot's row binding as a
-/// single-id candidate) finishes the path, `bind_named_path` firing exactly
+/// (`match_node` at the pivot, forced onto the pivot's node, so an
+/// anonymous pivot resumes like a named one) finishes the path, `bind_named_path` firing exactly
 /// once with the original indices. The far-node prefilter still applies:
 /// [`admit_far_node_at`] arms node `idx - 1` with the flipped direction's
 /// frontier, exactly as `expand_rel` arms the forward destination.
-pub(super) fn match_backward(
+fn match_backward(
     pm: &PathMatch<'_, '_>,
     idx: usize,
-    pivot: usize,
+    pivot: WalkPivot,
     from: NodeId,
     row: Row,
     used: UsedRels,
@@ -592,7 +616,7 @@ pub(super) fn match_backward(
 fn backward_candidate(
     pm: &PathMatch<'_, '_>,
     idx: usize,
-    pivot: usize,
+    pivot: WalkPivot,
     rp: &RelPattern,
     traverse: Direction,
     from: NodeId,
@@ -658,7 +682,7 @@ fn backward_candidate(
 fn backward_continue(
     pm: &PathMatch<'_, '_>,
     idx: usize,
-    pivot: usize,
+    pivot: WalkPivot,
     prev: NodeId,
     mut row2: Row,
     used2: UsedRels,
@@ -704,7 +728,15 @@ fn backward_continue(
         return Ok(());
     }
     if rel_idx == 0 {
-        match_node(pm, pivot, row2, used2, None, pivot as u32, sink)
+        match_node(
+            pm,
+            pivot.idx,
+            row2,
+            used2,
+            Some(pivot.id),
+            pivot.idx as u32,
+            sink,
+        )
     } else {
         match_backward(pm, rel_idx, pivot, prev, row2, used2, sink)
     }

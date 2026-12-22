@@ -51,10 +51,11 @@ pub(crate) fn rewrite_part_with_outer(
     }
 }
 
-/// Hoist inline `where_clause` from top-level non-quantified nodes carrying
-/// retained labels (a static conjunction's operand list, a mixed
-/// expression's positive base) into the enclosing MATCH clause's
-/// `where_clause`, provided the predicate does not reference any peer
+/// Hoist inline `where_clause` from top-level non-quantified nodes a seek
+/// can serve — one carrying retained labels (a static conjunction's operand
+/// list, a mixed expression's positive base), or any node the predicate
+/// names by identity (an id lookup needs no label) — into the
+/// enclosing MATCH clause's `where_clause`, provided the predicate does not reference any peer
 /// variable in the same pattern.
 fn hoist_match_inline_where(clauses: &mut [Clause]) {
     for clause in clauses {
@@ -73,7 +74,9 @@ fn hoist_match_inline_where(clauses: &mut [Clause]) {
                         relate_ir::path_pattern_vars(p).cloned().collect();
                     let mut changed = false;
                     for node in &mut p.nodes {
-                        if !node.labels.is_empty() && node.where_clause.is_some() {
+                        if node.where_clause.is_some()
+                            && (!node.labels.is_empty() || inline_where_names_id(node))
+                        {
                             let w = node.where_clause.as_ref().unwrap();
                             if is_self_contained(node.variable.as_ref(), w, &peer_vars) {
                                 let w = node.where_clause.take().unwrap();
@@ -103,6 +106,17 @@ fn hoist_match_inline_where(clauses: &mut [Clause]) {
             _ => {}
         }
     }
+}
+
+/// Whether a conjunct of the node's inline `WHERE` names the node by
+/// identity.
+fn inline_where_names_id(node: &NodePattern) -> bool {
+    let Some(var) = node.variable.as_ref() else {
+        return false;
+    };
+    crate::order::where_conjuncts_of(node.where_clause.as_ref())
+        .into_iter()
+        .any(|conjunct| relate_ir::identity_comparison(conjunct, var).is_some())
 }
 
 fn is_self_contained(node_var: Option<&SmallName>, expr: &Expr, peer_vars: &[SmallName]) -> bool {

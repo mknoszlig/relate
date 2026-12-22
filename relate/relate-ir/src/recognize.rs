@@ -109,6 +109,58 @@ where
     Some((k, other, op))
 }
 
+/// How an expression spells a variable's identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityForm {
+    /// The bare variable.
+    Entity,
+    /// `id(var)`.
+    Id,
+    /// `elementId(var)`.
+    ElementId,
+}
+
+/// The identity form of `expr` when it spells `var`'s identity.
+pub fn identity_form(expr: &Expr, var: &SmallName) -> Option<IdentityForm> {
+    match expr {
+        Expr::Variable(v) => (v == var).then_some(IdentityForm::Entity),
+        Expr::Function { name, args, .. } => {
+            let [Expr::Variable(v)] = args.as_slice() else {
+                return None;
+            };
+            if v != var {
+                return None;
+            }
+            name.with_str(|text| {
+                if text.eq_ignore_ascii_case("id") {
+                    Some(IdentityForm::Id)
+                } else if text.eq_ignore_ascii_case("elementid") {
+                    Some(IdentityForm::ElementId)
+                } else {
+                    None
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A conjunct that names `var` by identity: the form, the other
+/// operand, and `=` or `IN`. An equality reads from either side; `IN` only
+/// from its left ([`orient`] declines the mirror).
+pub fn identity_comparison<'a>(
+    expr: &'a Expr,
+    var: &SmallName,
+) -> Option<(IdentityForm, &'a Expr, BinaryOp)> {
+    let Expr::Binary { op, left, right } = expr else {
+        return None;
+    };
+    if !matches!(op, BinaryOp::Eq | BinaryOp::In) {
+        return None;
+    }
+    orient(|side| identity_form(side, var), left, right, *op)
+}
+
 /// Whether `expr` is exactly the property read `var.key`.
 pub fn is_key(expr: &Expr, var: &SmallName, key: &SmallName) -> bool {
     var_prop(expr).is_some_and(|(v, k)| v == var && k == key)

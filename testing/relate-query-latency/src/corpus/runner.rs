@@ -53,19 +53,20 @@ fn build_lane(cfg: &CorpusConfig, queries: &[CorpusQuery]) -> Result<Box<dyn Cor
             Box::new(pathdb::PathdbLane::new(graph, *seed_policy, queries)?)
         }
         Lane::Fraud { fraud } => Box::new(fraud::FraudGraphs::new(fraud.clone(), queries)?),
-        Lane::GraphStore { workload, graph } => match workload {
-            StoreWorkload::SnbBi => Box::new(snbbi::SnbBiLane::new(graph, queries)?),
-            // The rows-oracle workloads share the one lane: its own
-            // workload drives the oracle path; the workload modules own
-            // their facts and tests only.
-            StoreWorkload::AggStress | StoreWorkload::EquiJoin | StoreWorkload::NestedBodies => {
-                Box::new(oracle_store::RowsOracleStoreLane::new(
-                    workload.workload(),
-                    graph,
-                    queries,
-                )?)
+        Lane::GraphStore { workload, graph } => {
+            match workload {
+                StoreWorkload::SnbBi => Box::new(snbbi::SnbBiLane::new(graph, queries)?),
+                // The rows-oracle workloads share the one lane: its own
+                // workload drives the oracle path; the workload modules own
+                // their facts and tests only.
+                StoreWorkload::AggStress
+                | StoreWorkload::EquiJoin
+                | StoreWorkload::NestedBodies
+                | StoreWorkload::StartSelection => Box::new(
+                    oracle_store::RowsOracleStoreLane::new(workload.workload(), graph, queries)?,
+                ),
             }
-        },
+        }
         Lane::Ukrailway {
             data_root,
             download,

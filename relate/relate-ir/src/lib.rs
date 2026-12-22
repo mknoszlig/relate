@@ -32,8 +32,8 @@ pub use narrowing::{
     rhs_disqualifies_unique_key, unique_key_node_labels_and_props, LabelNarrowing,
 };
 pub use recognize::{
-    flip_cmp, is_complete_key, is_key, is_not_null_guard, key_of, orient, orient_side,
-    rejects_null_property, var_key_side,
+    flip_cmp, identity_comparison, identity_form, is_complete_key, is_key, is_not_null_guard,
+    key_of, orient, orient_side, rejects_null_property, var_key_side, IdentityForm,
 };
 pub use search::*;
 pub use walk::{

@@ -587,3 +587,62 @@ fn row_derived_index_seek_pivots_to_indexed_tail() {
     let only_null = run_with_stats(q_only_null);
     assert!(only_null.rows.is_empty());
 }
+
+/// An anonymous element, or one known only by id, starts the walk
+/// with exactly the rows of the index-0 expansion — hub fan-out, a self-loop,
+/// parallel relationships and the bound path's written order included.
+#[test]
+fn anonymous_and_id_starts_match_the_index_zero_expansion() {
+    use super::graph_stats::GraphStats;
+    use super::test_support::{exec_autocommit, run_planned};
+
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE INDEX leaf_id FOR (n:Leaf) ON (n.id)").unwrap();
+    exec_autocommit(
+        &g,
+        "UNWIND range(0, 99) AS i \
+         CREATE (b:Big {id: i})-[:R]->(n:Leaf:Big {id: i}), (b)-[:R]->(n), (n)-[:R]->(n), \
+                (n)-[:R]->(:Leaf {id: 1000 + i})",
+    )
+    .unwrap();
+    let leaf = node_id_of(&g, "MATCH (n:Leaf {id: 7}) RETURN n");
+    // Planned with live statistics, as `Database::query` plans: both labels
+    // hold 200 nodes, so the written start stands until the row's value is
+    // known.
+    let run = |cypher: &str| {
+        let params = BTreeMap::new();
+        let planned = relate_planner::plan_with_tokens(
+            relate_front::parse_and_lower(cypher).unwrap(),
+            &mut |_| false,
+            &GraphStats::new(&g, &params),
+            &g,
+        )
+        .unwrap();
+        run_planned(&g, &planned, cypher, &params, None).unwrap()
+    };
+    for query in [
+        "UNWIND [7, 8, null, 7] AS k MATCH (x:Big)-[:R]->(:Leaf {id: k}) RETURN x.id AS a, k AS b".to_string(),
+        "UNWIND [7, 8] AS k MATCH p = (x:Big)-[:R]->(:Leaf {id: k})-[:R]->(y) RETURN p AS a, y.id AS b".into(),
+        "UNWIND [7, 8] AS k MATCH p = (x)-[:R]-(:Leaf {id: k})-[:R]-(y) RETURN p AS a, k AS b".into(),
+        "UNWIND [7] AS k MATCH (x)-[r:R]->(:Leaf {id: k} WHERE k < 8)-[q:R]->(y) RETURN id(r) AS a, y.id AS b".into(),
+        format!("UNWIND [{leaf}, null] AS k MATCH (x:Big)-[:R]->(n) WHERE id(n) = k RETURN x.id AS a, id(n) AS b"),
+        format!("UNWIND [{leaf}] AS k MATCH p = (x:Big)-[:R]->(n)-[:R]->(y) WHERE k = id(n) RETURN p AS a, y.id AS b"),
+        format!("UNWIND [[{leaf}, {leaf}, 0]] AS ks MATCH (x:Big)-[:R]->(n) WHERE id(n) IN ks RETURN x.id AS a, id(n) AS b"),
+    ] {
+        let _ = take_pivot_backward_hops();
+        let pivoted = run(&query);
+        assert!(take_pivot_backward_hops() > 0, "no pivot: {query}");
+        let plain = with_pivot_disabled(|| run(&query));
+        let sorted = |rows: Vec<Vec<Value>>| {
+            let mut rows: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+            rows.sort();
+            rows
+        };
+        assert!(!plain.rows.is_empty(), "vacuous: {query}");
+        assert_eq!(sorted(pivoted.rows), sorted(plain.rows), "{query}");
+    }
+}
+
+fn node_id_of(g: &Graph, query: &str) -> relate_core::NodeId {
+    super::test_support::node_id(&exec_cypher(g, query).rows[0][0])
+}

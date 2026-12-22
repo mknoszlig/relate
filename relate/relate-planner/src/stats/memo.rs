@@ -284,6 +284,12 @@ impl PatternStats for StatsMemo<'_> {
         )
     }
 
+    /// Forwarded: an id lookup reads no store figure, so there is no
+    /// consult to save.
+    fn id_rows(&self, var: &SmallName, conjunct: &Expr) -> Option<u64> {
+        self.inner.id_rows(var, conjunct)
+    }
+
     fn range_rows(
         &self,
         label: &NamedToken<LabelId>,

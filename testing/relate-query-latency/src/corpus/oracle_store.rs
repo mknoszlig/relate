@@ -1,7 +1,7 @@
 //! The shared rows-oracle store lane — the one implementation every
 //! in-house workload whose entries are answer-checked against a
 //! `oracle-sf<SF>.json` rows table runs (agg-stress, LABS-733; equi-join,
-//! LABS-1531; nested-bodies, REL8-3031): open the graph-benchmark-ldbc store — the same store machinery as
+//! LABS-1531; nested-bodies, REL8-3031; start-selection): open the graph-benchmark-ldbc store — the same store machinery as
 //! the pathdb and snb-bi lanes — and answer-check every executed entry
 //! against the workload's verified rows oracle. What every one of these
 //! workloads shares is the whole policy — the graph-benchmark-ldbc

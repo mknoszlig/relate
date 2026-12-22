@@ -37,6 +37,9 @@
 //!   shapes (inline, expression function, `CALL` subquery, query
 //!   function, procedure) each answer the one recorded sum over the
 //!   pinned `Comment` stream.
+//! - The start-selection corpus at SF0.1: gated on the same
+//!   `RELATE_QUERY_LATENCY=1`, asserting its ratchet — five spellings of
+//!   one question each answer the one recorded row.
 //! - The pathdb SF1 subset (26 queries, the spike's recorded seeds):
 //!   gated on `RELATE_QUERY_LATENCY_SF1=1`, local only — the same
 //!   data cost as the graph-benchmark-ldbc lane's SF1 test.
@@ -48,6 +51,7 @@
 //! RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus ukrailway
 //! RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus agg_stress
 //! RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus equi_join
+//! RELATE_QUERY_LATENCY=1 cargo test --profile corpus -p relate-query-latency --test corpus start_selection
 //! RELATE_QUERY_LATENCY_SF1=1 cargo test --profile corpus -p relate-query-latency --test corpus sf1
 //! ```
 
@@ -108,6 +112,10 @@ fn corpus_config(workload: Workload, sf: ScaleFactor) -> CorpusConfig {
             workload: StoreWorkload::NestedBodies,
             graph: graph(),
         },
+        Workload::StartSelection => Lane::GraphStore {
+            workload: StoreWorkload::StartSelection,
+            graph: graph(),
+        },
         Workload::EquiJoin => Lane::GraphStore {
             workload: StoreWorkload::EquiJoin,
             graph: graph(),
@@ -147,7 +155,7 @@ fn assert_ratchet(report: &CorpusReport) {
 /// Every corpus file, every workload: `ok` and `kept` entries plan,
 /// `error-pin` entries fail with the error their marker names. No data —
 /// this is the dialect net that catches a parse or plan regression in
-/// any of the 231 files the moment it lands.
+/// any of the corpus files the moment it lands.
 #[test]
 fn every_corpus_file_plans_or_pins_its_error() {
     for workload in Workload::ALL {
@@ -338,6 +346,20 @@ fn the_nested_bodies_workload_meets_its_ratchet_at_sf0_1() {
         Workload::NestedBodies,
         5,
         "n01..n05",
+        1,
+    );
+}
+
+/// The start-selection workload at SF0.1: five spellings of one question
+/// whose far node is known by id or by an indexed property. The recorded
+/// row is the same for all five, whichever node the walk starts from.
+#[test]
+fn the_start_selection_workload_meets_its_ratchet_at_sf0_1() {
+    assert_store_lane_ratchet(
+        "the SF0.1 start-selection corpus",
+        Workload::StartSelection,
+        5,
+        "s01..s05",
         1,
     );
 }
