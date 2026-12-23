@@ -143,7 +143,7 @@ impl<'a> ZeroHopMatch<'a> {
                 .items
                 .iter()
                 .any(|item| item.expr.any(&mut Expr::reads_graph));
-        let configured = relate_core::resolve_query_threads();
+        let configured = ctx.graph.query_threads();
         let est_nodes = usize::try_from(parallel_budget::seed_node_count(
             ctx.graph.base(),
             self.shape.np,

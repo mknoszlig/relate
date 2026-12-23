@@ -130,6 +130,9 @@ pub struct ExecGraph<'a> {
     /// and the compact records answer as before. A cell like its
     /// neighbours: single-threaded executor access.
     serving_store: std::cell::OnceCell<Option<std::sync::Arc<dyn crate::graph::PropStore>>>,
+    /// The statement's query thread count ([`Self::query_threads`]), resolved
+    /// by the first parallel gate that asks.
+    query_threads: std::cell::OnceCell<usize>,
     /// ADR-0948: store-wide live transaction registry for SHOW/TERMINATE TRANSACTIONS.
     tx_registry: Option<&'a dyn relate_engine_api::TransactionRegistry>,
 }
@@ -354,6 +357,7 @@ impl<'a> ExecGraph<'a> {
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
             serving_store: std::cell::OnceCell::new(),
+            query_threads: std::cell::OnceCell::new(),
             tx_registry: None,
         }
     }

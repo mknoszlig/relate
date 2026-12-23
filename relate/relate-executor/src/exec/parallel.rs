@@ -247,7 +247,7 @@ pub(crate) fn can_run_parallel(graph: &ExecGraph<'_>) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        relate_core::resolve_query_threads() > 1
+        graph.query_threads() > 1
             && !native::in_parallel_worker()
             && graph.shared_read_view().is_some()
     }
@@ -386,7 +386,7 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let configured = relate_core::resolve_query_threads();
+        let configured = ctx.graph.query_threads();
         if configured <= 1 || native::in_parallel_worker() {
             return Ok(None);
         }
@@ -664,7 +664,7 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let configured = relate_core::resolve_query_threads();
+        let configured = ctx.graph.query_threads();
         if configured <= 1 || native::in_parallel_worker() {
             return Ok(None);
         }
@@ -736,7 +736,7 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let configured = relate_core::resolve_query_threads();
+        let configured = ctx.graph.query_threads();
         if configured <= 1 || native::in_parallel_worker() || batch_size == 0 {
             return Ok(None);
         }

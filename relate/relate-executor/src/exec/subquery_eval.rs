@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
-use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, OuterRefs, Query};
+use relate_ir::{
+    part_concluding_clause, stage_concluding_clauses, Clause, Expr, OuterRefs, Projection, Query,
+};
 use relate_names::SmallName;
 
 use super::aggregate::EmptyKeylessAgg;
@@ -37,6 +39,60 @@ struct NestedBody<'a, 'q> {
     empty_keyless_agg: EmptyKeylessAgg,
 }
 
+/// What [`NestedBody::fold`]'s caller reads off a part's rows.
+#[derive(Clone, Copy)]
+enum PartAnswer {
+    /// Whether there are any (`EXISTS`): the part runs as written.
+    Existence,
+    /// How many there are (`COUNT`): a part concluding in a `MATCH` folds
+    /// its rows into the count as they are matched ([`counted_match_part`]).
+    Cardinality,
+}
+
+/// `clauses` with a `RETURN count(*)` appended when they conclude in a
+/// `MATCH`, whose rows nothing else reads: the clause engine then folds the
+/// matched rows into one integer instead of materializing them for the
+/// caller to measure (ADR-0555). `None` for every other conclusion, whose
+/// row answer [`NestedBody::fold`] decides, and for a hand-built `MATCH`
+/// with no pattern: it passes its driving rows through, which the clause
+/// engine's count of matched rows does not see.
+fn counted_match_part(clauses: &[Clause]) -> Option<Vec<Clause>> {
+    let Clause::Match { patterns, .. } = part_concluding_clause(clauses) else {
+        return None;
+    };
+    if patterns.is_empty() {
+        return None;
+    }
+    let mut counted = Vec::with_capacity(clauses.len() + 1);
+    counted.extend_from_slice(clauses);
+    counted.push(Clause::Return {
+        distinct: false,
+        group_by: None,
+        items: vec![Projection {
+            expr: Expr::CountStar,
+            alias: None,
+            source_text: None,
+        }],
+        order: Vec::new(),
+        skip: None,
+        limit: None,
+    });
+    Some(counted)
+}
+
+/// The integer a [`counted_match_part`] answered.
+fn counted_rows(result: Option<QueryResult>) -> usize {
+    result
+        .and_then(|result| match result.rows.as_slice() {
+            [row] => match row.as_slice() {
+                [Value::Int(n)] => usize::try_from(*n).ok(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a keyless RETURN count(*) answers one row of one non-negative integer")
+}
+
 impl NestedBody<'_, '_> {
     /// The one nested-body fold both expression-subquery engines read,
     /// whichever shape the body is — the chain-vs-flat routing of
@@ -55,11 +111,14 @@ impl NestedBody<'_, '_> {
     /// `SHOW`'s — except a part concluding in a void call, which counts the
     /// driving rows the call passed through (a lone void-call body its one
     /// unit row): the terminal call's empty unit result is the
-    /// statement-boundary fact, never the body's rows.
+    /// statement-boundary fact, never the body's rows. `answer` says what
+    /// `step` reads off that count, so a part that is only counted never
+    /// holds the rows it counts.
     fn fold(
         &self,
         graph: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
+        answer: PartAnswer,
         mut step: impl FnMut(usize) -> bool,
     ) -> Result<bool> {
         let query = self.query;
@@ -88,16 +147,22 @@ impl NestedBody<'_, '_> {
                 params,
                 std::slice::from_mut(&mut part_seed),
             )?;
+            let counted = match answer {
+                PartAnswer::Cardinality => counted_match_part(&part.clauses),
+                PartAnswer::Existence => None,
+            };
             let (rows, last) = run_nested_clauses(
                 graph,
-                &part.clauses,
+                counted.as_deref().unwrap_or(&part.clauses),
                 params,
                 vec![part_seed],
                 self.qctx,
                 Scope::from(Some(&part_scope)),
                 self.empty_keyless_agg,
             )?;
-            let count = if part_concluding_clause(&part.clauses).is_void_call() {
+            let count = if counted.is_some() {
+                counted_rows(last)
+            } else if part_concluding_clause(&part.clauses).is_void_call() {
                 rows.len()
             } else {
                 last.as_ref()
@@ -313,7 +378,7 @@ pub(crate) fn eval_exists_query(
     if let Some(hit) = exists_pattern_probe(graph, &body.seed.borrowed_row(), body.query, params)? {
         return Ok(Value::Bool(hit));
     }
-    let hit = body.fold(graph, params, |count| count > 0)?;
+    let hit = body.fold(graph, params, PartAnswer::Existence, |count| count > 0)?;
     Ok(Value::Bool(hit))
 }
 
@@ -429,7 +494,7 @@ pub(crate) fn eval_count_query(
     match admit_count_union_shapes(body.query)? {
         CountBodyShape::OmittedReturn => {
             let mut count = 0i64;
-            body.fold(graph, params, |n| {
+            body.fold(graph, params, PartAnswer::Cardinality, |n| {
                 // A part's row count converts as the explicit-return
                 // arm's does; the bool-returning step cannot carry an
                 // error, so the sum saturates.

@@ -157,7 +157,7 @@ pub(crate) fn try_fold_gpm_parallel_count(
         Some(PatternElement::Node(node)) => (1, node),
         _ => (0, &anonymous),
     };
-    let configured = relate_core::resolve_query_threads();
+    let configured = graph.query_threads();
     let est_seeds = usize::try_from(parallel_budget::seed_node_count(graph.base(), first))
         .unwrap_or(usize::MAX);
     if parallel_budget::gpm_seed_budget(est_seeds)

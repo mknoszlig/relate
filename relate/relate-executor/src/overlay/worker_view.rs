@@ -35,6 +35,7 @@ pub(crate) struct SharedReadView<'a> {
     ontology_document: Option<&'a str>,
     transaction_clock: Option<TransactionClock>,
     serving_store: Option<Arc<dyn PropStore>>,
+    query_threads: usize,
 }
 
 const _: () = {
@@ -71,12 +72,25 @@ impl<'a> SharedReadView<'a> {
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
             serving_store,
+            query_threads: OnceCell::from(self.query_threads),
             tx_registry: None,
         }
     }
 }
 
 impl<'a> ExecGraph<'a> {
+    /// The query thread count this statement runs under
+    /// ([`relate_core::resolve_query_threads`]), resolved once per view. The
+    /// parallel gates ask on every clause run, so an expression subquery asks
+    /// per outer row, and on Linux each resolution opens and reads the cgroup
+    /// CPU quota files. Holding it for the statement, not the process, keeps
+    /// a limit changed at run time visible to the next statement.
+    pub(crate) fn query_threads(&self) -> usize {
+        *self
+            .query_threads
+            .get_or_init(relate_core::resolve_query_threads)
+    }
+
     /// Project this view into a `Send + Sync` [`SharedReadView`] for parallel
     /// read-only workers, or return `None` when uncommitted writes exist in
     /// the overlay scratch.
@@ -98,6 +112,7 @@ impl<'a> ExecGraph<'a> {
             ontology_document: self.ontology_document,
             transaction_clock: self.transaction_clock,
             serving_store,
+            query_threads: self.query_threads(),
         })
     }
 
@@ -110,5 +125,28 @@ impl<'a> ExecGraph<'a> {
     /// coordinator view.
     pub(crate) fn record_expression_bytes(&self, bytes: u64) {
         self.expression_budget.record(bytes);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// One view answers one thread count, its workers inherit it, and the
+    /// next statement's view resolves afresh.
+    #[test]
+    fn the_thread_count_is_resolved_once_per_view() {
+        let g = Graph::default();
+        let view = ExecGraph::read(&g);
+        assert_eq!(
+            relate_core::with_query_threads(4, || view.query_threads()),
+            4
+        );
+        relate_core::with_query_threads(2, || {
+            assert_eq!(view.query_threads(), 4);
+            let worker = view.shared_read_view().expect("no pending writes");
+            assert_eq!(worker.materialize().query_threads(), 4);
+            assert_eq!(ExecGraph::read(&g).query_threads(), 2);
+        });
     }
 }
