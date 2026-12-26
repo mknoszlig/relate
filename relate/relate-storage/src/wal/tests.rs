@@ -31,6 +31,8 @@ mod ontology_magic;
 mod open;
 #[path = "tests/payload_cap.rs"]
 mod payload_cap;
+#[path = "tests/rotation_contracts.rs"]
+mod rotation_contracts;
 #[path = "tests/scan_contracts.rs"]
 mod scan_contracts;
 #[path = "tests/segment_inventory.rs"]

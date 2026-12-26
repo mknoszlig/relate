@@ -25,13 +25,6 @@ relate/relate-front/src/validate/safe_mode.rs :: replace + with * in validate_bo
 # when the cursor offset equals the magic length, and then `len < offset` already decides the verdict for
 # len == MAGIC.len(), so `<=` changes no result for any input; the other `<` site of the same key is killed.
 relate/relate-storage/src/wal/follow.rs :: replace < with <= in follow_cursor_shrank
-relate/relate-storage/src/wal/rotation.rs :: delete ! in RotationSync::syncs_new_magic
-relate/relate-storage/src/wal/rotation.rs :: replace > with >= in Wal::close_active_segment
-relate/relate-storage/src/wal/rotation.rs :: replace > with >= in Wal::rotate_away_from_trimmed_active
-relate/relate-storage/src/wal/rotation.rs :: replace > with >= in Wal::rotate_inner
-relate/relate-storage/src/wal/rotation.rs :: replace RotationSync::syncs_new_magic -> bool with false
-relate/relate-storage/src/wal/rotation.rs :: replace RotationSync::syncs_new_magic -> bool with true
-relate/relate-storage/src/wal/rotation.rs :: replace Wal::rotate_away_from_trimmed_active -> Result<()> with Ok(())
 relate/relate-storage/src/wal/state.rs :: replace == with != in WritableWal::recycle
 relate/relate-storage/src/wal/state.rs :: replace == with != in WritableWal::recycle
 relate/relate-storage/src/wal/state.rs :: replace WalSource::sync_entries -> Result<()> with Ok(())
