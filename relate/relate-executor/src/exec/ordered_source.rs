@@ -105,7 +105,7 @@ fn serves_ordered(
     .is_some()
 }
 
-fn with_ordered_target<R>(
+pub(super) fn with_ordered_target<R>(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
     row: &Row,
@@ -121,11 +121,10 @@ fn with_ordered_target<R>(
     else {
         return None;
     };
-    let ([(label, _)], true, None, None) = (
+    let ([(label, _)], true, None) = (
         np.labels.as_slice(),
         np.labels_serve_by_name(),
         np.properties.as_ref(),
-        np.where_clause.as_ref(),
     ) else {
         return None;
     };

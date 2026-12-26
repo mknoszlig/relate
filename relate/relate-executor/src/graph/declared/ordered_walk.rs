@@ -273,7 +273,7 @@ impl Graph {
     /// Declines (`None`) when either bound cannot convert to an [`OrderKey`] or
     /// either bound's variant does not match the index's single-variant key
     /// family.
-    pub(super) fn ordered_posted_walk_in_window(
+    pub(crate) fn ordered_posted_walk_in_window(
         &self,
         label: &str,
         key: &str,

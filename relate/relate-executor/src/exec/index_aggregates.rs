@@ -24,13 +24,13 @@ use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::key_of;
-use crate::graph::{Extremum, OrderedWalkStart, PropFold};
+use crate::graph::{Extremum, PropFold};
 use crate::overlay::RetainedTotal;
 use crate::row::Row;
 
 use super::order::order_on_columns;
 use super::project::return_result;
-use super::pushdown::{and_conjuncts, parse_property_bound, BoundSide};
+use super::pushdown::{and_conjuncts, RangeWindow};
 use super::scope::{projection_names, Scope};
 use super::shortcut_common::{
     finish_grouped_rows, grouped_row, is_node_count, match_return_pattern_with_where,
@@ -38,47 +38,6 @@ use super::shortcut_common::{
 };
 use super::QueryResult;
 use crate::exec::catalog::count_value;
-
-/// A validated `[lower, upper]` range window whose closed ends agree on one
-/// single-variant extremum key family (`Int` or `String`).
-pub(super) struct RangeWindow {
-    lower: OrderedWalkStart,
-    upper: OrderedWalkStart,
-}
-
-impl RangeWindow {
-    /// Parse a non-empty slice of conjunctive predicates whose EVERY conjunct
-    /// bounds `(var, key)` against an `Int` or `String` literal/parameter via
-    /// `<`, `<=`, `>`, `>=`, or `=`. Returns `None` if any conjunct is outside
-    /// that vocabulary or if lower and upper bounds mix value families.
-    fn from_conjuncts(
-        var: &SmallName,
-        key: &SmallName,
-        conjuncts: &[&Expr],
-        params: &BTreeMap<String, Value>,
-    ) -> Option<Self> {
-        if conjuncts.is_empty() {
-            return None;
-        }
-        let mut lower = OrderedWalkStart::Open;
-        let mut upper = OrderedWalkStart::Open;
-        for conjunct in conjuncts {
-            let (side, bound) = parse_property_bound(conjunct, var, key, params)?;
-            match side {
-                BoundSide::Lower => lower = lower.tighter(bound, Extremum::Min)?,
-                BoundSide::Upper => upper = upper.tighter(bound, Extremum::Max)?,
-                BoundSide::Both => {
-                    lower = lower.tighter(bound.clone(), Extremum::Min)?;
-                    upper = upper.tighter(bound, Extremum::Max)?;
-                }
-            }
-        }
-        if !lower.same_family(&upper) {
-            return None;
-        }
-        Some(RangeWindow { lower, upper })
-    }
-}
 
 /// One bounded extremum ask (`min` or `max`) and the output column it lands in.
 /// `Count` is unrepresentable here by construction.

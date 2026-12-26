@@ -713,7 +713,7 @@ fn shapes_the_facet_read_does_not_prove_keep_the_scan() {
     for template in [
         // A residual predicate could reject a key's representative only.
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j > 390 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
-        "MATCH (n:LABEL) WHERE n.k > 10 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k > 10 AND n.j > 390 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j <> 3 RETURN DISTINCT n.k AS v ORDER BY v DESC LIMIT 5",
         // Another item, another key, a `WITH`, or no page.
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v, n.j AS j ORDER BY v, j LIMIT 5",
@@ -790,4 +790,147 @@ fn a_string_facet_page_reads_one_node_per_key() {
             FACET,
         );
     }
+}
+
+/// REL8-4141 (GH #2457): page bounded DISTINCT facets directly from RANGE keys,
+/// reading one live representative node per key.
+#[test]
+fn bounded_distinct_facet_page_reads_one_node_per_key() {
+    let mut c = common::fixtures::connection();
+    run(&mut c, "CREATE RANGE INDEX n_k FOR (n:N) ON (n.k)");
+    for label in ["N", "NPlain"] {
+        run(
+            &mut c,
+            &format!("UNWIND range(0, 511) AS i CREATE (:{label} {{k: i % 32, i: i}})"),
+        );
+    }
+
+    // PROFILE plan-shape assertions:
+    // k >= 28 has 4 distinct keys (28, 29, 30, 31); LIMIT 3 returns [28, 29, 30] with <= 3 node reads (not 512!).
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (n:N) WHERE n.k >= 28 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+    );
+    assert_eq!(common::rows::first_column_ints(&res), vec![28, 29, 30]);
+    let reads = tree_metric(plan(&res), |m| m.reads.node_reads);
+    assert!(reads <= 3, "expected <= 3 node reads, got {reads}");
+
+    // k <= 3 in DESC order returns [3, 2, 1] with <= 3 node reads.
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (n:N) WHERE n.k <= 3 RETURN DISTINCT n.k ORDER BY n.k DESC LIMIT 3",
+    );
+    assert_eq!(common::rows::first_column_ints(&res), vec![3, 2, 1]);
+    let reads = tree_metric(plan(&res), |m| m.reads.node_reads);
+    assert!(reads <= 3, "expected <= 3 node reads, got {reads}");
+
+    // k >= 32 is an empty interval; returns 0 rows with 0 node reads.
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (n:N) WHERE n.k >= 32 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+    );
+    assert!(res.rows.is_empty());
+    let reads = tree_metric(plan(&res), |m| m.reads.node_reads);
+    assert_eq!(
+        reads, 0,
+        "expected 0 node reads for empty interval, got {reads}"
+    );
+
+    // Syntactic perturbations (all must land on the same <= 3 node-read plan and match full scan!):
+    let check_n = |c: &mut relate::Connection, q: &str, max_reads: u64| {
+        let q_fast = q.replace("LABEL", "N");
+        let q_oracle = q.replace("LABEL", "NPlain");
+        let fast = run(c, &q_fast);
+        let oracle = run(c, &q_oracle);
+        assert_eq!(fast.rows, oracle.rows, "{q_fast}");
+        let profile_res = run(c, &format!("PROFILE {q_fast}"));
+        let r = tree_metric(plan(&profile_res), |m| m.reads.node_reads);
+        assert!(
+            r <= max_reads,
+            "{q_fast}: {r} node reads, wanted <= {max_reads}"
+        );
+    };
+
+    // Inline WHERE
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL WHERE n.k >= 28) RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+        3,
+    );
+
+    // Mirrored bounds
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL) WHERE 28 <= n.k RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+        3,
+    );
+
+    // Two-sided window
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k >= 10 AND n.k < 15 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+        3,
+    );
+
+    // Redundant IS NOT NULL
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.k >= 28 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+        3,
+    );
+
+    // SKIP + LIMIT
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k >= 28 RETURN DISTINCT n.k ORDER BY n.k SKIP 1 LIMIT 2",
+        3,
+    );
+
+    // Short page (fewer distinct keys than LIMIT)
+    check_n(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k >= 30 RETURN DISTINCT n.k ORDER BY n.k LIMIT 5",
+        3,
+    );
+
+    // Parameter bounds
+    let q_fast =
+        "MATCH (n:N) WHERE n.k >= $lo AND n.k <= $hi RETURN DISTINCT n.k ORDER BY n.k LIMIT 3";
+    let q_oracle =
+        "MATCH (n:NPlain) WHERE n.k >= $lo AND n.k <= $hi RETURN DISTINCT n.k ORDER BY n.k LIMIT 3";
+    let args = params(&[("lo", int(28)), ("hi", int(31))]);
+    let fast = run_with_params(&mut c, q_fast, args.clone()).rows;
+    let oracle = run_with_params(&mut c, q_oracle, args.clone()).rows;
+    assert_eq!(fast, oracle);
+    let prof = run_with_params(&mut c, &format!("PROFILE {q_fast}"), args);
+    let r = tree_metric(plan(&prof), |m| m.reads.node_reads);
+    assert!(r <= 3, "{q_fast}: {r} node reads, wanted <= 3");
+
+    // Residual predicate on another property MUST decline and return exact answers
+    let q_fast = "MATCH (n:N) WHERE n.k >= 28 AND n.i > 0 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3";
+    let q_oracle =
+        "MATCH (n:NPlain) WHERE n.k >= 28 AND n.i > 0 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3";
+    let fast = run(&mut c, q_fast).rows;
+    let oracle = run(&mut c, q_oracle).rows;
+    assert_eq!(fast, oracle);
+    let prof = run(&mut c, &format!("PROFILE {q_fast}"));
+    let r = tree_metric(plan(&prof), |m| m.reads.node_reads);
+    assert!(
+        r > 3,
+        "residual predicate must decline facet read, got {r} node reads"
+    );
+
+    // Stale/deleted postings: delete all nodes of key 28, verify key 28 is skipped cleanly
+    run(&mut c, "MATCH (n:N) WHERE n.k = 28 DELETE n");
+    run(&mut c, "MATCH (n:NPlain) WHERE n.k = 28 DELETE n");
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (n:N) WHERE n.k >= 28 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+    );
+    assert_eq!(common::rows::first_column_ints(&res), vec![29, 30, 31]);
+    let oracle = run(
+        &mut c,
+        "MATCH (n:NPlain) WHERE n.k >= 28 RETURN DISTINCT n.k ORDER BY n.k LIMIT 3",
+    );
+    assert_eq!(res.rows, oracle.rows);
 }

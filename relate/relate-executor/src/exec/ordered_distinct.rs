@@ -9,7 +9,7 @@
 use std::num::NonZeroUsize;
 
 use relate_core::Result;
-use relate_ir::{is_key, is_not_null_guard, Clause};
+use relate_ir::{is_key, Clause};
 use relate_names::SmallName;
 
 use super::classification::ProjectionKind;
@@ -17,8 +17,8 @@ use super::ladder_facts::{LadderFacts, LadderRun, MatchClauseInputs};
 use super::match_consumer::sink_shape;
 use super::order::resolve_page_bounds;
 use super::order_basis::{order_basis_of, OrderBasis};
-use super::ordered_source::ordered_arm;
-use super::pushdown::flatten_and_owned;
+use super::ordered_source::with_ordered_target;
+use super::pushdown::{flatten_and_owned, RangeWindow};
 use super::scope::shadowed_names;
 use super::sink::{finish_match_row, SinkProjection};
 use crate::ctx::ExecCtx;
@@ -29,8 +29,8 @@ use crate::row::Row;
 /// runs exactly as before.
 ///
 /// `bare` is that no cap and no fold rides the clause. Admitted: one input
-/// row, a plain `MATCH` of one labelled node whose only filter is
-/// `n.p IS NOT NULL`, ahead of a terminal `RETURN DISTINCT` of the bare key
+/// row, a plain `MATCH` of one labelled node filtered by
+/// `n.p IS NOT NULL` or a window on that same key, ahead of a terminal `RETURN DISTINCT` of the bare key
 /// alone, ordered by that key either way, with a `LIMIT`. The page is
 /// admitted by the sink classifier's own plain-shape, row-invariant-bounds
 /// question ([`sink_shape`]). The key's RANGE index must answer in key order
@@ -50,14 +50,9 @@ pub(super) fn facet_page(
     projection: Option<&SinkProjection<'_>>,
     suffix: &[Clause],
 ) -> Result<Option<LadderRun>> {
-    let ([row], true, false, [path], Some(guard), [terminal]) = (
-        rows,
-        bare,
-        clause.optional,
-        clause.patterns,
-        clause.where_clause,
-        suffix,
-    ) else {
+    let ([row], true, false, [path], [terminal]) =
+        (rows, bare, clause.optional, clause.patterns, suffix)
+    else {
         return Ok(None);
     };
     let Some((fields, _)) = sink_shape(terminal) else {
@@ -79,11 +74,14 @@ pub(super) fn facet_page(
     let Some(node) = super::one_path::single_node_classic_shape(path) else {
         return Ok(None);
     };
-    let conjuncts = flatten_and_owned(guard);
-    if !is_key(&item.expr, var, key)
-        || !conjuncts.iter().all(|c| is_not_null_guard(c, var, key))
-        || ctx.graph.has_property_defaults()
-    {
+    let mut conjuncts = clause
+        .where_clause
+        .map(flatten_and_owned)
+        .unwrap_or_default();
+    if let Some(inline) = &node.where_clause {
+        conjuncts.extend(flatten_and_owned(inline));
+    }
+    if !is_key(&item.expr, var, key) || ctx.graph.has_property_defaults() {
         return Ok(None);
     }
     let Ok(bounds) = resolve_page_bounds(ctx.graph, ctx.params, fields.skip, fields.limit) else {
@@ -92,7 +90,25 @@ pub(super) fn facet_page(
     let Some(want) = bounds.window() else {
         return Ok(None);
     };
-    let Some(walk) = ordered_arm(ctx.graph, node, row, &conjuncts, ctx.params, &basis) else {
+    let walk = with_ordered_target(
+        ctx.graph,
+        node,
+        row,
+        &conjuncts,
+        &basis,
+        |label, property, direction| {
+            let window = RangeWindow::from_filter_conjuncts(var, key, &conjuncts, ctx.params)?;
+            ctx.graph.base().ordered_posted_walk_in_window(
+                label,
+                property,
+                direction,
+                ctx.graph.snapshot_ts(),
+                &window.lower,
+                &window.upper,
+            )
+        },
+    );
+    let Some(walk) = walk else {
         return Ok(None);
     };
     let rows = walk_keys(ctx, row, var, walk, want, projection)?;

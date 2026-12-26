@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use relate_core::{Result, Value};
-use relate_ir::{call_scope_imports, clause_read_vars, BinaryOp, Clause, Expr, PathPattern};
+use relate_ir::{
+    call_scope_imports, clause_read_vars, is_not_null_guard, BinaryOp, Clause, Expr, PathPattern,
+};
 use relate_names::SmallName;
 
 use crate::eval::{expr_vars, key_of, orient};
-use crate::graph::OrderedWalkStart;
+use crate::graph::{Extremum, OrderedWalkStart};
 use crate::overlay::ExecGraph;
 use crate::row::{row_bound, Row};
 
@@ -292,6 +294,76 @@ pub(super) fn parse_property_bound(
     let value = bound.seek_value(params)?;
     let start = OrderedWalkStart::from_bound(value, inclusive)?;
     Some((side, start))
+}
+
+/// A validated `[lower, upper]` range window whose closed ends agree on one
+/// single-variant extremum key family (`Int` or `String`).
+pub(super) struct RangeWindow {
+    pub(super) lower: OrderedWalkStart,
+    pub(super) upper: OrderedWalkStart,
+}
+
+impl RangeWindow {
+    /// Parse a non-empty slice of conjunctive predicates whose EVERY conjunct
+    /// bounds `(var, key)` against an `Int` or `String` literal/parameter via
+    /// `<`, `<=`, `>`, `>=`, or `=`. Returns `None` if any conjunct is outside
+    /// that vocabulary or if lower and upper bounds mix value families.
+    pub(super) fn from_conjuncts(
+        var: &SmallName,
+        key: &SmallName,
+        conjuncts: &[&Expr],
+        params: &BTreeMap<String, Value>,
+    ) -> Option<Self> {
+        if conjuncts.is_empty() {
+            return None;
+        }
+        let mut lower = OrderedWalkStart::Open;
+        let mut upper = OrderedWalkStart::Open;
+        for conjunct in conjuncts {
+            let (side, bound) = parse_property_bound(conjunct, var, key, params)?;
+            match side {
+                BoundSide::Lower => lower = lower.tighter(bound, Extremum::Min)?,
+                BoundSide::Upper => upper = upper.tighter(bound, Extremum::Max)?,
+                BoundSide::Both => {
+                    lower = lower.tighter(bound.clone(), Extremum::Min)?;
+                    upper = upper.tighter(bound, Extremum::Max)?;
+                }
+            }
+        }
+        if !lower.same_family(&upper) {
+            return None;
+        }
+        Some(RangeWindow { lower, upper })
+    }
+
+    /// Parse a slice of conjunctive predicates over `(var, key)` for facet
+    /// reads: skips redundant `var.key IS NOT NULL` guards, and tightens over
+    /// any range bounds on `(var, key)`. When only null guards remain, returns
+    /// `[Open, Open]`. Returns `None` if `conjuncts` is empty, if any conjunct
+    /// references another property or is outside the bound/null-guard
+    /// vocabulary, or if lower and upper bounds mix value families.
+    pub(super) fn from_filter_conjuncts(
+        var: &SmallName,
+        key: &SmallName,
+        conjuncts: &[Expr],
+        params: &BTreeMap<String, Value>,
+    ) -> Option<Self> {
+        if conjuncts.is_empty() {
+            return None;
+        }
+        let bounds: Vec<&Expr> = conjuncts
+            .iter()
+            .filter(|c| !is_not_null_guard(c, var, key))
+            .collect();
+        if bounds.is_empty() {
+            Some(RangeWindow {
+                lower: OrderedWalkStart::Open,
+                upper: OrderedWalkStart::Open,
+            })
+        } else {
+            Self::from_conjuncts(var, key, &bounds, params)
+        }
+    }
 }
 
 /// The variables a projection (`RETURN` / `WITH`) still needs from the
