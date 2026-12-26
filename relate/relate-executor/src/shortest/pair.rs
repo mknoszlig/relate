@@ -11,7 +11,7 @@ use crate::hash_seed::IdMap;
 
 use super::dag::{CountOutcome, ShortestCount};
 use super::scratch::{BfsScratch, BidirBorrow, TreeView};
-use super::{unique_rels, FrontierEdges, Search};
+use super::{FrontierEdges, Search};
 
 impl Search<'_, '_> {
     /// Stream the pair answer as trails: every shortest trail lazily for an
@@ -101,7 +101,7 @@ fn shallow_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Op
     let t1 = back.hops(end)?;
     let s1 = filter_interior(s, s1)?;
     let t1 = filter_interior(s, t1)?;
-    let t1_at: IdMap<NodeId, RelId> = t1.iter().copied().collect();
+    let t1_at = first_hop_map(&t1);
     if s1
         .iter()
         .any(|&(mid, r1)| t1_at.get(&mid).is_some_and(|&r2| r1 != r2))
@@ -111,7 +111,7 @@ fn shallow_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Op
     if s.max < 3 {
         return Ok(None);
     }
-    let s1_at: IdMap<NodeId, RelId> = s1.iter().copied().collect();
+    let s1_at = first_hop_map(&s1);
     let (near_search, near, far_at) = if s1.len() <= t1.len() {
         (s.clone(), &s1, &t1_at)
     } else {
@@ -179,7 +179,7 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
     let t1 = back.hops(end)?;
     let s1 = filter_interior(s, s1)?;
     let t1 = filter_interior(s, t1)?;
-    let t1_at: IdMap<NodeId, RelId> = t1.iter().copied().collect();
+    let t1_at = first_hop_map(&t1);
     let two = s1.iter().find_map(|&(mid, r1)| {
         let &r2 = t1_at.get(&mid)?;
         (r1 != r2).then(|| vec![r1, r2])
@@ -187,7 +187,7 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
     if two.is_some() || s.max < 3 {
         return Ok(two);
     }
-    let s1_at: IdMap<NodeId, RelId> = s1.iter().copied().collect();
+    let s1_at = first_hop_map(&s1);
     // Expand the smaller 1-hop side; `from_end` names which side the
     // near walk drives, and the hit site builds one trail near-to-far,
     // reversing it when driven from the end.
@@ -201,14 +201,15 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
         near_search.each_hop(at, |n, r2| {
             if hit.is_none() {
                 if let Some(&r_far) = far_at.get(&n) {
-                    // One spelling, near to far; a hit driven from the
-                    // end runs start-to-end, so reverse it — uniqueness
-                    // is order-independent.
-                    let mut trail = [r_near, r2, r_far];
-                    if from_end {
-                        trail.reverse();
+                    if r_near != r2 && r2 != r_far && r_near != r_far {
+                        // One spelling, near to far; a hit driven from the
+                        // end runs start-to-end, so reverse it.
+                        let mut trail = [r_near, r2, r_far];
+                        if from_end {
+                            trail.reverse();
+                        }
+                        hit = Some(trail.to_vec());
                     }
-                    hit = unique_rels(&trail).then(|| trail.to_vec());
                 }
             }
             Ok(())
@@ -218,6 +219,17 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
         }
     }
     Ok(hit)
+}
+
+/// First-entry-wins hop map over a newest-first hop slice: retains the newest
+/// parallel relationship per neighbour (ADR-0203, REL8-1285), matching
+/// `bidir`'s `try_insert_with` tie-break.
+fn first_hop_map(hops: &[(NodeId, RelId)]) -> IdMap<NodeId, RelId> {
+    let mut map = IdMap::with_capacity_and_hasher(hops.len(), Default::default());
+    for &(node, rid) in hops {
+        map.entry(node).or_insert(rid);
+    }
+    map
 }
 
 /// Retain only 1-hop neighbors admitted as interior nodes (no-op when `s.interior`
@@ -316,20 +328,15 @@ impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
                     if parent_rel(&other.tree, next) != Some(rid)
                         && len <= max
                         && gate.is_none_or(|b| len < b)
+                        && meet_rels_unique(tree, cur, rid, &other.tree, next)
                     {
-                        // Reordering keeps a trail's relationships, so the
-                        // un-oriented halves settle uniqueness here.
-                        let trail =
-                            [trail_to(tree, cur), vec![rid], trail_to(&other.tree, next)].concat();
-                        if unique_rels(&trail) {
-                            gate = Some(len);
-                            meet = Some(Meet {
-                                len,
-                                front_at: cur,
-                                rid,
-                                back_at: next,
-                            });
-                        }
+                        gate = Some(len);
+                        meet = Some(Meet {
+                            len,
+                            front_at: cur,
+                            rid,
+                            back_at: next,
+                        });
                     }
                 }
                 if tree.try_insert_with(next, layer + 1, Some((cur, rid)), || {
@@ -342,6 +349,72 @@ impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
         }
         Ok(meet)
     }
+}
+
+/// Whether joining `tree`'s root-to-`cur` path, `rid`, and `other`'s
+/// root-to-`next` path forms a trail with no repeated relationship (REL8-917).
+///
+/// Each tree path is already simple (distinct relationships within its own
+/// half), so uniqueness holds iff `rid` appears in neither half and the two
+/// halves share no relationship. Avoids allocating intermediate trail vectors
+/// or a `HashSet` on normal shortest-path depths (`d1 + d2 <= 64`).
+fn meet_rels_unique(
+    tree: &TreeView<'_>,
+    cur: NodeId,
+    rid: RelId,
+    other: &TreeView<'_>,
+    next: NodeId,
+) -> bool {
+    const OWN_TREE: &str = "meet_rels_unique: node of the search's own tree";
+    let (d1, link1) = tree.get(cur).expect(OWN_TREE);
+    let (d2, link2) = other.get(next).expect(OWN_TREE);
+    if d1 == 0 && d2 == 0 {
+        return true;
+    }
+    if d1.saturating_add(d2) > 64 {
+        let mut seen = crate::hash_seed::IdSet::with_capacity_and_hasher(
+            (d1 as usize).saturating_add(d2 as usize).saturating_add(1),
+            Default::default(),
+        );
+        seen.insert(rid);
+        let mut l = link1;
+        while let Some((prev, r)) = l {
+            if !seen.insert(r) {
+                return false;
+            }
+            l = tree.get(prev).expect(OWN_TREE).1;
+        }
+        let mut l = link2;
+        while let Some((prev, r)) = l {
+            if !seen.insert(r) {
+                return false;
+            }
+            l = other.get(prev).expect(OWN_TREE).1;
+        }
+        return true;
+    }
+    let mut l2 = link2;
+    while let Some((prev2, r2)) = l2 {
+        if r2 == rid {
+            return false;
+        }
+        l2 = other.get(prev2).expect(OWN_TREE).1;
+    }
+    let mut l1 = link1;
+    while let Some((prev1, r1)) = l1 {
+        if r1 == rid {
+            return false;
+        }
+        let mut l2 = link2;
+        while let Some((prev2, r2)) = l2 {
+            if r1 == r2 {
+                return false;
+            }
+            l2 = other.get(prev2).expect(OWN_TREE).1;
+        }
+        l1 = tree.get(prev1).expect(OWN_TREE).1;
+    }
+    true
 }
 
 /// The tree trail from the origin to `at`, origin first.

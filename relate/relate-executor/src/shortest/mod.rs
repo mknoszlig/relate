@@ -27,7 +27,6 @@
 //! ADR-0757), and every followed relationship one counted expansion.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use relate_core::{Error, NodeId, Path, RelId, Result};
@@ -559,12 +558,6 @@ impl FrontierEdges {
 #[inline]
 pub(super) fn cheaper_frontier(lhs: (usize, usize, u32), rhs: (usize, usize, u32)) -> bool {
     lhs <= rhs
-}
-
-/// Whether no relationship occurs twice in `trail`.
-fn unique_rels(trail: &[RelId]) -> bool {
-    let mut seen = HashSet::new();
-    trail.iter().all(|r| seen.insert(*r))
 }
 
 /// The path that starts at `start` and follows `trail`.

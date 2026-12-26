@@ -136,6 +136,26 @@ fn pair_search_tie_breaks_to_the_newest_relationship() {
         pair(&undirected, n[0], n[2]).unwrap(),
         Some(vec![r[1], r[2]])
     );
+
+    // REL8-1285: parallel relationships on the SECOND hop (1→2: r[1] older,
+    // r[2] newer) must also pick the newest relationship (r[2]) on both
+    // shallow intersection and bidirectional BFS.
+    let Built {
+        graph: g2,
+        nodes: n2,
+        rels: r2,
+    } = build(&[&[][..]; 3], &[(0, 1, "R"), (1, 2, "R"), (1, 2, "R")]);
+    let view2 = ExecGraph::read(&g2);
+    let shallow2 = search(&view2, Direction::Outgoing, 3);
+    let bidir2 = search(&view2, Direction::Outgoing, 8);
+    assert_eq!(
+        pair(&shallow2, n2[0], n2[2]).unwrap(),
+        Some(vec![r2[0], r2[2]])
+    );
+    assert_eq!(
+        pair(&bidir2, n2[0], n2[2]).unwrap(),
+        Some(vec![r2[0], r2[2]])
+    );
 }
 
 #[test]
