@@ -54,6 +54,28 @@ def literal_pins(name, spec):
                     yield f"{os.path.relpath(path, ROOT)}:{no}: {line.strip()}"
 
 
+COPIED_INSTALL = re.compile(r"\$\{?RUNNER_TEMP\}?/[\w-]+/scripts/install-[\w-]+\.sh")
+
+
+def jobs_missing_the_manifest(text):
+    """Jobs that run an installer from a copied scripts tree without copying Cargo.toml.
+
+    The installers read their pin from the dev-tools table through scripts/dev_tools.py, which
+    looks for Cargo.toml beside its own scripts directory: a tree copied to $RUNNER_TEMP/<dir>
+    needs the root manifest too (the base's, like the scripts).
+    """
+    jobs = text.split("\njobs:\n", 1)[-1]
+    missing = []
+    for block in re.split(r"\n(?=  [\w-]+:\n)", jobs):
+        if not COPIED_INSTALL.search(block):
+            continue
+        copies = re.findall(r"^[^#\n]*(?:git archive [^\n|]*\bscripts\b|cp -R scripts\b)[^\n]*$", block, re.M)
+        if not copies or any("Cargo.toml" not in line for line in copies):
+            missing.append(block.split(":", 1)[0].strip())
+    return missing
+
+
+
 class Table(unittest.TestCase):
     def test_every_entry_is_well_formed(self):
         table = dev_tools.load()
@@ -101,6 +123,80 @@ class Table(unittest.TestCase):
                 self.assertTrue("dev_tools.py" in line or "--print-cargo-ndk-version" in line
                                 or "$" + var in line or "${" + var + "}" in line,
                                 f"{path}:{no}: `cargo install {m.group(1)}` needs its version from the table. {RULE}")
+
+
+def gate_scripts(job_text):
+    """The scripts a job runs from its copied tree, plus what those source (one level) and dev_tools.py."""
+    ran = set(re.findall(r"gate/scripts/([\w.-]+)", job_text)) | {"dev_tools.py"}
+    for name in list(ran - {"dev_tools.py"}):  # its docstring names scripts it never runs
+        path = os.path.join(ROOT, "scripts", name)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                ran |= set(re.findall(r"(?:\$here|\bscripts)/([\w.-]+\.(?:sh|py))", fh.read()))
+    for name in list(ran - {"dev_tools.py"}):
+        path = os.path.join(ROOT, "scripts", name)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                ran |= {f"lib/{n}" for n in re.findall(r"\blib/([\w.-]+\.(?:sh|py))", fh.read())}
+    return {n for n in ran if os.path.exists(os.path.join(ROOT, "scripts", n))}
+
+
+def scripts_missing_from_filter(text, job, filter_text):
+    """Scripts the job runs that the change filter does not list (the job then skips when only they change)."""
+    block = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n)", text, re.S).group(1)
+    return sorted(n for n in gate_scripts(block) if f"scripts/{n}" not in filter_text)
+
+
+class GateFilter(unittest.TestCase):
+    def ci(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_semver_job_runs_when_any_script_it_executes_changes(self):
+        text = self.ci()
+        filt = [l for l in text.splitlines() if "scripts/install-cargo-semver-checks.sh" in l and "engine=true" in l]
+        self.assertEqual(len(filt), 1)
+        self.assertEqual(scripts_missing_from_filter(text, "api-semver", filt[0]), [],
+                         "the semver job skips on a PR that changes only a script it runs, so a break in it merges "
+                         "unseen (ADR-1052). Fix: add the script to the engine filter case in the changes job.")
+
+    def test_a_script_missing_from_the_filter_is_reported(self):
+        text = self.ci()
+        filt = [l for l in text.splitlines() if "scripts/install-cargo-semver-checks.sh" in l and "engine=true" in l][0]
+        self.assertEqual(scripts_missing_from_filter(text, "api-semver", filt.replace("scripts/dev_tools.py|", "")),
+                         ["dev_tools.py"])
+
+
+
+class CopiedTrees(unittest.TestCase):
+    def test_every_workflow_that_installs_from_a_copied_tree_copies_the_manifest_too(self):
+        for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
+            with open(path, encoding="utf-8") as fh:
+                bad = jobs_missing_the_manifest(fh.read())
+            self.assertEqual(bad, [], f"{path}: {bad} run an installer from a copied scripts tree that lacks "
+                             "Cargo.toml, so dev_tools.py cannot read the pin (ADR-1052). Fix: archive and copy "
+                             "Cargo.toml beside scripts/ (`git archive <base> scripts Cargo.toml`, `cp -R scripts Cargo.toml`).")
+
+    def test_the_semver_job_is_covered_so_the_scan_is_not_vacuous(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("gate/scripts/install-cargo-semver-checks.sh", text)
+        self.assertEqual(jobs_missing_the_manifest(text), [])
+
+    def test_a_job_that_copies_only_scripts_is_reported(self):
+        broken = (
+            "jobs:\n  semver:\n    steps:\n      - run: |\n"
+            '          git archive "origin/main" scripts | tar -x -C "$RUNNER_TEMP/gate"\n'
+            '      - run: "$RUNNER_TEMP/gate/scripts/install-cargo-semver-checks.sh"\n'
+            "  other:\n    steps:\n      - run: bash scripts/install-nextest.sh\n"
+        )
+        self.assertEqual(jobs_missing_the_manifest(broken), ["semver"])
+        fixed = broken.replace("origin/main\" scripts |", "origin/main\" scripts Cargo.toml |")
+        self.assertEqual(jobs_missing_the_manifest(fixed), [])
+        half = fixed.replace("  other:", '          cp -R scripts "$RUNNER_TEMP/gate/scripts"\n  other:')
+        self.assertEqual(jobs_missing_the_manifest(half), ["semver"])
+        bootstrap = broken.replace('git archive "origin/main" scripts | tar -x -C "$RUNNER_TEMP/gate"', 'cp -R scripts "$RUNNER_TEMP/gate/scripts"')
+        self.assertEqual(jobs_missing_the_manifest(bootstrap), ["semver"])
 
 
 class Reader(unittest.TestCase):

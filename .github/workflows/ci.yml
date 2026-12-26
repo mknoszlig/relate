@@ -271,7 +271,9 @@ jobs:
             esac
             case "$f" in
               relate/*|Cargo.toml) engine=true ;;
-              scripts/api_gate.py|scripts/check-api-stability.sh|scripts/check-semver-canary.sh|scripts/check-semver-stale-base.sh|scripts/install-cargo-semver-checks.sh|scripts/tests/fixtures/semver-canary/*) engine=true ;;
+              # The semver job is defined here: an edit to it must run it.
+              .github/workflows/ci.yml) engine=true ;;
+              scripts/api_gate.py|scripts/api-gate-tool-failure.sh|scripts/check-api-stability.sh|scripts/check-semver-canary.sh|scripts/check-semver-stale-base.sh|scripts/install-cargo-semver-checks.sh|scripts/dev_tools.py|scripts/github-download.sh|scripts/label_approval.py|scripts/remediation.sh|scripts/lib/common.sh|scripts/lib/gh.py|scripts/lib/semver_status.sh|scripts/tests/fixtures/semver-canary/*) engine=true ;;
             esac
             case "$f" in
               # Documentation and planning trees do not affect the product.
@@ -1620,11 +1622,13 @@ jobs:
             echo "::error::base ref origin/$BASE_REF does not resolve; the gate will not run its own head copy"
             exit 1
           fi
+          # The root Cargo.toml rides with scripts/: the installers read their pin from
+          # its dev-tools table (scripts/dev_tools.py looks for it beside the scripts dir).
           if git cat-file -e "origin/$BASE_REF:scripts/api_gate.py" 2>/dev/null; then
-            git archive "origin/$BASE_REF" scripts | tar -x -C "$RUNNER_TEMP/gate"
+            git archive "origin/$BASE_REF" scripts Cargo.toml | tar -x -C "$RUNNER_TEMP/gate"
           elif [ "$BASE_REF" = "$DEFAULT_BRANCH" ]; then
             echo "::warning::the default branch does not carry the gate yet (bootstrap): using this head's copy of the gate scripts"
-            cp -R scripts "$RUNNER_TEMP/gate/scripts"
+            cp -R scripts Cargo.toml "$RUNNER_TEMP/gate/"
           else
             echo "::error::base branch $BASE_REF does not carry the gate scripts; refusing to grade the PR with its own copy"
             exit 1
@@ -1704,11 +1708,13 @@ jobs:
             echo "::error::base ref origin/$BASE_REF does not resolve; the gate will not run its own head copy"
             exit 1
           fi
+          # The root Cargo.toml rides with scripts/: the installers read their pin from
+          # its dev-tools table (scripts/dev_tools.py looks for it beside the scripts dir).
           if git cat-file -e "origin/$BASE_REF:scripts/api_gate.py" 2>/dev/null; then
-            git archive "origin/$BASE_REF" scripts | tar -x -C "$RUNNER_TEMP/gate"
+            git archive "origin/$BASE_REF" scripts Cargo.toml | tar -x -C "$RUNNER_TEMP/gate"
           elif [ "$BASE_REF" = "$DEFAULT_BRANCH" ]; then
             echo "::warning::the default branch does not carry the gate yet (bootstrap): using this head's copy of the gate scripts"
-            cp -R scripts "$RUNNER_TEMP/gate/scripts"
+            cp -R scripts Cargo.toml "$RUNNER_TEMP/gate/"
           else
             echo "::error::base branch $BASE_REF does not carry the gate scripts; refusing to grade the PR with its own copy"
             exit 1
