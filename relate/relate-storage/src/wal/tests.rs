@@ -37,6 +37,8 @@ mod rotation_contracts;
 mod scan_contracts;
 #[path = "tests/segment_inventory.rs"]
 mod segment_inventory;
+#[path = "tests/state_contracts.rs"]
+mod state_contracts;
 #[path = "tests/undecodable.rs"]
 mod undecodable;
 
