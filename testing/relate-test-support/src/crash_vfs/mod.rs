@@ -78,7 +78,7 @@ pub use enumerate::{out_of_order_choices, persistence_choices, DirOrderBound, Pe
 pub use image::{crash_image, CrashImage, ImageError};
 pub use materialize::{materialize_memory, materialize_native};
 pub use trace::{crash_points, Annotation, VfsEvent};
-pub use vfs::{CrashState, CrashVfs};
+pub use vfs::{CrashState, CrashVfs, RefusedCall};
 
 /// What a crash leaves persisted, as a policy over the event trace.
 #[derive(Clone, Debug, PartialEq, Eq)]

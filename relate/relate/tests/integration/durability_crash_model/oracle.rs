@@ -37,6 +37,9 @@ pub enum Check {
     StepFailed,
     /// Full mode acknowledged a commit before its last WAL write was barriered.
     AckBeforeBarrier,
+    /// The open after a kill inside the open differs from a clean open of
+    /// the same disk (rows, or WAL files outside the pinned defects).
+    KilledOpenDiffers,
 }
 
 /// Where the checked state came from.
@@ -47,6 +50,8 @@ pub enum Source {
     Cut,
     LastStep,
     Run,
+    /// The open after a kill inside the recovery open.
+    KilledOpen,
 }
 
 /// One finding: the check, where it was seen, and what to read next.

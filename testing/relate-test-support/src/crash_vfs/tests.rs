@@ -340,3 +340,48 @@ fn a_dead_wrapper_hands_out_no_writer_lease() {
     vfs.crash_now();
     assert!(vfs.take_writer_lease().is_none());
 }
+
+#[test]
+fn the_refused_call_is_the_one_the_budget_killed_not_the_last_one_served() {
+    let (_, vfs) = memory();
+    drop(vfs.open("a", VfsOpen::create_truncate()).unwrap());
+    drop(vfs.open("b", VfsOpen::create_truncate()).unwrap());
+    assert_eq!(vfs.refused_call(), None, "nothing was refused yet");
+    vfs.arm_crash_after(1);
+    vfs.rename("a", "c").unwrap(); // the served neighbour
+    assert!(vfs.remove_file("b").is_err()); // the call the kill hit
+    assert!(
+        matches!(vfs.trace().last(), Some(VfsEvent::Rename { .. })),
+        "the trace ends at the served call"
+    );
+    assert_eq!(
+        vfs.refused_call(),
+        Some(RefusedCall::Remove {
+            paths: vec!["b".to_string()]
+        })
+    );
+    // A dead process refuses more calls; the first refusal stays the kill.
+    assert!(vfs.sync_dir("").is_err());
+    assert_eq!(
+        vfs.refused_call(),
+        Some(RefusedCall::Remove {
+            paths: vec!["b".to_string()]
+        })
+    );
+}
+
+#[test]
+fn arming_again_clears_the_refused_call_and_a_live_wrapper_has_none() {
+    let (_, vfs) = memory();
+    vfs.arm_crash_after(0);
+    assert!(vfs.open("f", VfsOpen::create_truncate()).is_err());
+    assert_eq!(
+        vfs.refused_call(),
+        Some(RefusedCall::Open {
+            path: "f".to_string()
+        })
+    );
+    vfs.revive();
+    vfs.arm_crash_after(5);
+    assert_eq!(vfs.refused_call(), None);
+}

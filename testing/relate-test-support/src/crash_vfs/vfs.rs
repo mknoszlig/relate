@@ -25,6 +25,34 @@ pub enum CrashState {
 struct Shared {
     trace: Vec<VfsEvent>,
     state: CrashState,
+    /// The mutating call the arming budget killed, once one did.
+    refused: Option<RefusedCall>,
+}
+
+/// The mutating call a [`CrashVfs::arm_crash_after`] budget killed: the call
+/// that found the process dead and never reached the inner VFS, so the trace
+/// does not hold it (its last event is the last call that was served).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefusedCall {
+    /// A create, truncate or exclusive create of the file.
+    Open { path: String },
+    /// A write to the file.
+    Write { path: String },
+    /// `sync_all` on the file.
+    FileSync { path: String },
+    /// `durability_barrier` on the file.
+    Barrier { path: String },
+    /// A resize of the file.
+    SetLen { path: String },
+    /// A removal of these file entries (`remove_file` or `remove_files`).
+    Remove { paths: Vec<String> },
+    /// A removal of the entry at `path` and everything beneath it (the empty
+    /// path is the whole namespace).
+    RemoveTree { path: String },
+    /// A rename of one file entry.
+    Rename { from: String, to: String },
+    /// `sync_dir` on the directory.
+    DirSync { dir: String },
 }
 
 /// What a call does to the store, which decides whether a crashed or
@@ -94,6 +122,7 @@ impl CrashVfs {
             shared: Arc::new(Mutex::new(Shared {
                 trace: Vec::new(),
                 state: CrashState::Live,
+                refused: None,
             })),
         })
     }
@@ -162,9 +191,19 @@ impl CrashVfs {
     /// mutating call fails without reaching the inner VFS. This stops a
     /// running operation (an open, a checkpoint) part-way.
     pub fn arm_crash_after(&self, mutating_calls: usize) {
-        self.lock().state = CrashState::Armed {
+        let mut shared = self.lock();
+        shared.state = CrashState::Armed {
             remaining: mutating_calls,
         };
+        shared.refused = None;
+    }
+
+    /// The mutating call the arming budget killed, if one did since the last
+    /// [`CrashVfs::arm_crash_after`]: not the last event of the trace (that
+    /// is the last call served), but the call that found the budget spent.
+    /// Calls a dead process refuses afterwards do not replace it.
+    pub fn refused_call(&self) -> Option<RefusedCall> {
+        self.lock().refused.clone()
     }
 
     /// The process comes back: the wrapper serves calls again over the same
@@ -198,17 +237,31 @@ impl CrashVfs {
     /// it caused, which are recorded only if it succeeds. The lock is held
     /// across `f`, so the trace order is the order calls reached the inner
     /// VFS.
-    fn mutate<R>(&self, f: impl FnOnce() -> Result<(R, Vec<VfsEvent>)>) -> Result<R> {
-        mutate(&self.shared, f)
+    fn mutate<R>(
+        &self,
+        call: impl FnOnce() -> RefusedCall,
+        f: impl FnOnce() -> Result<(R, Vec<VfsEvent>)>,
+    ) -> Result<R> {
+        mutate(&self.shared, call, f)
     }
 }
 
 /// [`CrashVfs::mutate`], reachable from a file handle that holds only the
 /// shared state. A call that records no event does not spend the arming
 /// budget, but one that is out of budget dies before running.
-fn mutate<R>(shared: &Mutex<Shared>, f: impl FnOnce() -> Result<(R, Vec<VfsEvent>)>) -> Result<R> {
+fn mutate<R>(
+    shared: &Mutex<Shared>,
+    call: impl FnOnce() -> RefusedCall,
+    f: impl FnOnce() -> Result<(R, Vec<VfsEvent>)>,
+) -> Result<R> {
     let mut guard = lock(shared);
-    guard.admit(Call::Mutate)?;
+    let out_of_budget = guard.state == (CrashState::Armed { remaining: 0 });
+    if let Err(refusal) = guard.admit(Call::Mutate) {
+        if out_of_budget {
+            guard.refused = Some(call());
+        }
+        return Err(refusal);
+    }
     let (value, events) = f()?;
     if !events.is_empty() {
         if let CrashState::Armed { remaining } = guard.state {
@@ -250,121 +303,162 @@ impl Vfs for CrashVfs {
         let file = if opts.reads_only() {
             self.read(|| self.inner.open(path, opts))?
         } else {
-            self.mutate(|| {
-                let existed = self.inner.exists(path)?;
-                let file = self.inner.open(path, opts)?;
-                let events = if !existed {
-                    vec![VfsEvent::Create {
-                        path: norm(path).into_owned(),
-                    }]
-                } else if opts.truncate {
-                    vec![VfsEvent::SetLen {
-                        path: norm(path).into_owned(),
-                        len: 0,
-                    }]
-                } else {
-                    Vec::new()
-                };
-                Ok((file, events))
-            })?
+            self.mutate(
+                || RefusedCall::Open {
+                    path: norm(path).into_owned(),
+                },
+                || {
+                    let existed = self.inner.exists(path)?;
+                    let file = self.inner.open(path, opts)?;
+                    let events = if !existed {
+                        vec![VfsEvent::Create {
+                            path: norm(path).into_owned(),
+                        }]
+                    } else if opts.truncate {
+                        vec![VfsEvent::SetLen {
+                            path: norm(path).into_owned(),
+                            len: 0,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((file, events))
+                },
+            )?
         };
         Ok(self.wrap(path, file, opts.append))
     }
 
     fn open_exclusive(&self, path: &str) -> Result<Option<Box<dyn VfsFile>>> {
-        let file = self.mutate(|| {
-            let file = self.inner.open_exclusive(path)?;
-            let events = file
-                .as_ref()
-                .map(|_| {
-                    vec![VfsEvent::Create {
-                        path: norm(path).into_owned(),
-                    }]
-                })
-                .unwrap_or_default();
-            Ok((file, events))
-        })?;
+        let file = self.mutate(
+            || RefusedCall::Open {
+                path: norm(path).into_owned(),
+            },
+            || {
+                let file = self.inner.open_exclusive(path)?;
+                let events = file
+                    .as_ref()
+                    .map(|_| {
+                        vec![VfsEvent::Create {
+                            path: norm(path).into_owned(),
+                        }]
+                    })
+                    .unwrap_or_default();
+                Ok((file, events))
+            },
+        )?;
         Ok(file.map(|f| self.wrap(path, f, false)))
     }
 
     fn remove_file(&self, path: &str) -> Result<()> {
-        self.mutate(|| {
-            let existed = self.inner.exists(path)?;
-            self.inner.remove_file(path)?;
-            let events = if existed {
-                vec![VfsEvent::Remove {
-                    path: norm(path).into_owned(),
-                }]
-            } else {
-                Vec::new()
-            };
-            Ok(((), events))
-        })
+        self.mutate(
+            || RefusedCall::Remove {
+                paths: vec![norm(path).into_owned()],
+            },
+            || {
+                let existed = self.inner.exists(path)?;
+                self.inner.remove_file(path)?;
+                let events = if existed {
+                    vec![VfsEvent::Remove {
+                        path: norm(path).into_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(((), events))
+            },
+        )
     }
 
     fn remove_files(&self, paths: &[String]) -> Result<()> {
-        self.mutate(|| {
-            let mut events: Vec<VfsEvent> = Vec::new();
-            for path in paths {
-                let event = VfsEvent::Remove {
-                    path: norm(path).into_owned(),
-                };
-                if self.inner.exists(path)? && !events.contains(&event) {
-                    events.push(event);
+        self.mutate(
+            || RefusedCall::Remove {
+                paths: paths.iter().map(|p| norm(p).into_owned()).collect(),
+            },
+            || {
+                let mut events: Vec<VfsEvent> = Vec::new();
+                for path in paths {
+                    let event = VfsEvent::Remove {
+                        path: norm(path).into_owned(),
+                    };
+                    if self.inner.exists(path)? && !events.contains(&event) {
+                        events.push(event);
+                    }
                 }
-            }
-            self.inner.remove_files(paths)?;
-            Ok(((), events))
-        })
+                self.inner.remove_files(paths)?;
+                Ok(((), events))
+            },
+        )
     }
 
     fn remove_dir_all(&self, path: &str) -> Result<()> {
-        self.mutate(|| {
-            self.inner.remove_dir_all(path)?;
-            Ok((
-                (),
-                vec![VfsEvent::RemoveTree {
-                    path: norm(path).into_owned(),
-                }],
-            ))
-        })
+        self.mutate(
+            || RefusedCall::RemoveTree {
+                path: norm(path).into_owned(),
+            },
+            || {
+                self.inner.remove_dir_all(path)?;
+                Ok((
+                    (),
+                    vec![VfsEvent::RemoveTree {
+                        path: norm(path).into_owned(),
+                    }],
+                ))
+            },
+        )
     }
 
     fn empty_namespace(&self) -> Result<()> {
-        self.mutate(|| {
-            self.inner.empty_namespace()?;
-            Ok((
-                (),
-                vec![VfsEvent::RemoveTree {
-                    path: String::new(),
-                }],
-            ))
-        })
+        self.mutate(
+            || RefusedCall::RemoveTree {
+                path: String::new(),
+            },
+            || {
+                self.inner.empty_namespace()?;
+                Ok((
+                    (),
+                    vec![VfsEvent::RemoveTree {
+                        path: String::new(),
+                    }],
+                ))
+            },
+        )
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {
-        self.mutate(|| {
-            self.inner.rename(from, to)?;
-            Ok((
-                (),
-                vec![VfsEvent::Rename {
-                    from: norm(from).into_owned(),
-                    to: norm(to).into_owned(),
-                }],
-            ))
-        })
+        self.mutate(
+            || RefusedCall::Rename {
+                from: norm(from).into_owned(),
+                to: norm(to).into_owned(),
+            },
+            || {
+                self.inner.rename(from, to)?;
+                Ok((
+                    (),
+                    vec![VfsEvent::Rename {
+                        from: norm(from).into_owned(),
+                        to: norm(to).into_owned(),
+                    }],
+                ))
+            },
+        )
     }
 
     fn sync_dir(&self, path: &str) -> Result<()> {
-        self.mutate(|| {
-            self.inner.sync_dir(path)?;
-            Ok((
-                (),
-                vec![VfsEvent::DirSync {
-                    dir: norm(path).into_owned(),
-                }],
-            ))
-        })
+        self.mutate(
+            || RefusedCall::DirSync {
+                dir: norm(path).into_owned(),
+            },
+            || {
+                self.inner.sync_dir(path)?;
+                Ok((
+                    (),
+                    vec![VfsEvent::DirSync {
+                        dir: norm(path).into_owned(),
+                    }],
+                ))
+            },
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -404,24 +498,28 @@ impl VfsFile for CrashFile {
     fn write_all(&mut self, buf: &[u8]) -> Result<()> {
         let (shared, inner, path, append) =
             (&self.shared, &mut self.inner, &self.path, self.append);
-        mutate(shared, || {
-            let off = if append {
-                inner.len()?
-            } else {
-                inner.stream_position()?
-            };
-            inner.write_all(buf)?;
-            let events = if buf.is_empty() {
-                Vec::new()
-            } else {
-                vec![VfsEvent::Write {
-                    path: path.clone(),
-                    off,
-                    data: buf.to_vec(),
-                }]
-            };
-            Ok(((), events))
-        })
+        mutate(
+            shared,
+            || RefusedCall::Write { path: path.clone() },
+            || {
+                let off = if append {
+                    inner.len()?
+                } else {
+                    inner.stream_position()?
+                };
+                inner.write_all(buf)?;
+                let events = if buf.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![VfsEvent::Write {
+                        path: path.clone(),
+                        off,
+                        data: buf.to_vec(),
+                    }]
+                };
+                Ok(((), events))
+            },
+        )
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
@@ -436,32 +534,44 @@ impl VfsFile for CrashFile {
 
     fn sync_all(&mut self) -> Result<()> {
         let (shared, inner, path) = (&self.shared, &mut self.inner, &self.path);
-        mutate(shared, || {
-            inner.sync_all()?;
-            Ok(((), vec![VfsEvent::FileSync { path: path.clone() }]))
-        })
+        mutate(
+            shared,
+            || RefusedCall::FileSync { path: path.clone() },
+            || {
+                inner.sync_all()?;
+                Ok(((), vec![VfsEvent::FileSync { path: path.clone() }]))
+            },
+        )
     }
 
     fn durability_barrier(&mut self) -> Result<()> {
         let (shared, inner, path) = (&self.shared, &mut self.inner, &self.path);
-        mutate(shared, || {
-            inner.durability_barrier()?;
-            Ok(((), vec![VfsEvent::Barrier { path: path.clone() }]))
-        })
+        mutate(
+            shared,
+            || RefusedCall::Barrier { path: path.clone() },
+            || {
+                inner.durability_barrier()?;
+                Ok(((), vec![VfsEvent::Barrier { path: path.clone() }]))
+            },
+        )
     }
 
     fn set_len(&mut self, len: u64) -> Result<()> {
         let (shared, inner, path) = (&self.shared, &mut self.inner, &self.path);
-        mutate(shared, || {
-            inner.set_len(len)?;
-            Ok((
-                (),
-                vec![VfsEvent::SetLen {
-                    path: path.clone(),
-                    len,
-                }],
-            ))
-        })
+        mutate(
+            shared,
+            || RefusedCall::SetLen { path: path.clone() },
+            || {
+                inner.set_len(len)?;
+                Ok((
+                    (),
+                    vec![VfsEvent::SetLen {
+                        path: path.clone(),
+                        len,
+                    }],
+                ))
+            },
+        )
     }
 
     fn len(&self) -> Result<u64> {

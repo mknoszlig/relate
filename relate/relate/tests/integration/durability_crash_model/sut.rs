@@ -15,6 +15,7 @@ use relate_test_support::crash_vfs::{
     Persistence, PersistenceBound, VfsEvent,
 };
 
+use super::open_kill::{ImageSource, OpenKills, OpenOracle, PreRepair};
 use super::oracle::{self, fingerprint, read_rows, Check, Expect, Source, Violation};
 use super::settle::codec;
 use super::{Deep, Mode, Policy, Step};
@@ -121,6 +122,14 @@ pub(super) struct Sut {
     pub(super) deep: bool,
     /// Whether the last kill step fired inside its step.
     pub(super) fired: Option<bool>,
+    /// The disk the last kill or cut left, before any open repaired it.
+    pub(super) pre_repair: Option<PreRepair>,
+    /// Which image a `KillInOpen` runs on, and what it is held to (the
+    /// census mutants and the planted flaw set these; they are honest here).
+    pub(super) open_image: ImageSource,
+    pub(super) open_oracle: OpenOracle,
+    /// The kills inside a recovery open this run drew.
+    pub(super) open_kills: OpenKills,
 }
 
 impl Drop for Sut {
@@ -185,6 +194,10 @@ impl Sut {
             deep: matches!(deep, Deep::On)
                 || std::env::var("RELATE_DB_CRASH_DEEP").is_ok_and(|v| !v.is_empty() && v != "0"),
             fired: None,
+            pre_repair: None,
+            open_image: ImageSource::Recorded,
+            open_oracle: OpenOracle::Fixpoint,
+            open_kills: OpenKills::default(),
         })
     }
 
@@ -312,6 +325,9 @@ impl Sut {
         if let Some(db) = self.db.take() {
             db.leak_without_checkpoint();
         }
+        if source == Source::Kill {
+            self.record_pre_repair(extra);
+        }
         self.vfs.revive();
         let at = self.vfs.trace_len();
         let (db, rows) =
@@ -415,6 +431,11 @@ impl Sut {
             _ => crash_image(&trace, at, &Persistence::PowerLoss, &policy.policy())
                 .expect("a recorded trace builds an image"),
         };
+        self.pre_repair = Some(PreRepair {
+            image: img.clone(),
+            attempted: self.model.history.clone(),
+            bounds: self.model.bounds.clone(),
+        });
         let vfs = CrashVfs::over_image(&img, self.mode.durable()).expect("the image seeds a disk");
         let (db, rows) = match open_rows(&vfs, self.mode) {
             Ok(opened) => opened,
@@ -470,7 +491,7 @@ impl Sut {
 
     pub(super) fn step(&mut self, step: Step) -> Result<(), Violation> {
         self.fired = None;
-        if !matches!(step, Step::Commit | Step::CommitBatch(_) | Step::Checkpoint) {
+        if !step.keeps_last_window() {
             self.last = None;
         }
         match step {
@@ -484,6 +505,7 @@ impl Sut {
             Step::PowerCut { policy } => self.power_cut(policy),
             Step::KillInCommit { after } => self.kill_commit(after),
             Step::KillInCheckpoint { after } => self.kill_checkpoint(after),
+            Step::KillInOpen { after } => self.kill_in_open(after),
         }
     }
 

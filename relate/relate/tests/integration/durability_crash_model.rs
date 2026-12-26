@@ -19,6 +19,7 @@
 //! | `KillInCommit` | acknowledged | acknowledged plus the in-doubt commit |
 //! | `KillInCheckpoint` | acknowledged | acknowledged |
 //! | `PowerCut` | by mode, from the trace (see `oracle`); a memory disk leaves nothing | acknowledged |
+//! | `KillInOpen` | the rows of a clean open of the same disk, exactly (see `open_kill`) | the same |
 //!
 //! The power-cut floor: `Full` every acknowledged commit; `EverySecond` the
 //! commits whose WAL writes a `Barrier` or `FileSync` followed, or a
@@ -39,7 +40,8 @@
 //! # Determinism and tiers
 //!
 //! Single-threaded, a memory disk, a fixed proptest seed (`PROPTEST_RNG_SEED`
-//! rotates it) and 32 cases per mode (`PROPTEST_CASES`). Only the
+//! rotates it) and 32 cases per mode (`PROPTEST_CASES`), a case being 1 to 12
+//! draws, each a step or a kill or cut with `KillInOpen` right after it. Only the
 //! `EverySecond` timer reads the clock: a timer barrier or directory sync
 //! spends `arm_crash_after` budget, so a shrunk `EverySecond` replay may land
 //! on another call; the verdict stays sound because the oracle reads the
@@ -53,13 +55,20 @@
 //!
 //! # What it cannot see
 //!
-//! Concurrency (one driver thread, group commit of one), a checkpoint racing
+//! The recovery open of the live store itself (a `KillInOpen` runs on a twin
+//! of the image a kill or cut left, `open_kill`), a power cut inside the
+//! open, concurrency (one driver thread, group commit of one), a checkpoint racing
 //! commits (ADR-0643), `.rl` bundles (no seam below the VFS), the Markdown
 //! and structured codecs (default codec only), native directories (memory
 //! disk only), followers, the real one-second `EverySecond` window, and
 //! writes reordered within one sync window.
 
 mod expected;
+mod open_kill;
+mod open_kill_cleanup_tests;
+mod open_kill_pin_tests;
+mod open_kill_pins;
+mod open_kill_tests;
 mod oracle;
 mod settle;
 mod sut;
@@ -73,6 +82,7 @@ use relate::{Database, DurabilityMode, OpenOptions};
 use relate_test_support::crash_vfs::{CrashPolicy, CrashVfs, EntryDurability, VfsEvent};
 
 use expected::DB_EXPECTED_FAILURES;
+use open_kill::{open_calls_bound, OpenArm, OpenKills};
 use oracle::{read_rows, Violation};
 use settle::wal_prefix;
 use sut::{budget_u8, budgets, first_manifest_rename_calls, kills, Sut};
@@ -159,9 +169,34 @@ pub enum Step {
     KillInCheckpoint {
         after: u8,
     },
+    /// The recovery open of the disk the last kill or cut left, before any
+    /// open repaired it, with the process killed after this many mutating
+    /// calls; then an open that must give what a clean open of that disk
+    /// gives (`open_kill`). The live store is untouched.
+    KillInOpen {
+        after: u8,
+    },
 }
 
 impl Step {
+    /// Whether the crash-point window of the last commit or checkpoint
+    /// (`Sut::last`, which `finish` enumerates) survives this step. A commit
+    /// or a checkpoint sets its own window. A kill inside the recovery open
+    /// runs on a twin of the pre-repair image and never touches the live
+    /// disk or its trace, so the window stays valid; every other step
+    /// appends to the trace or reopens the store, which ends the window.
+    fn keeps_last_window(&self) -> bool {
+        match self {
+            Step::Commit | Step::CommitBatch(_) | Step::Checkpoint | Step::KillInOpen { .. } => {
+                true
+            }
+            Step::Restart
+            | Step::PowerCut { .. }
+            | Step::KillInCommit { .. }
+            | Step::KillInCheckpoint { .. } => false,
+        }
+    }
+
     /// The step as Rust source, for pasting into `REPLAYS`.
     fn literal(&self) -> String {
         match self {
@@ -174,6 +209,7 @@ impl Step {
             Step::KillInCheckpoint { after } => {
                 format!("Step::KillInCheckpoint {{ after: {after} }}")
             }
+            Step::KillInOpen { after } => format!("Step::KillInOpen {{ after: {after} }}"),
         }
     }
 }
@@ -205,20 +241,48 @@ fn run_deep(mode: Mode, steps: &[Step]) -> Result<(), Violation> {
 
 /// [`run`] with `deep` chosen.
 fn run_at(mode: Mode, steps: &[Step], deep: Deep) -> Result<(), Violation> {
-    let mut sut = Sut::new(mode, deep)?;
-    for step in steps {
-        sut.step(*step)?;
-        if let Some(fired) = sut.fired {
-            kills(mode)[0].fetch_add(1, Ordering::Relaxed);
-            kills(mode)[1].fetch_add(usize::from(fired), Ordering::Relaxed);
+    run_tallied(mode, steps, deep, OpenArm::Drawn).0
+}
+
+/// [`run_at`] with the kills inside an open it drew counted, and the census
+/// mutant `arm` applied to the open's image.
+fn run_tallied(
+    mode: Mode,
+    steps: &[Step],
+    deep: Deep,
+    arm: OpenArm,
+) -> (Result<(), Violation>, OpenKills) {
+    let mut sut = match Sut::new(mode, deep) {
+        Ok(sut) => sut,
+        Err(violation) => return (Err(violation), OpenKills::default()),
+    };
+    sut.open_image = arm.image();
+    let outcome = (|| {
+        for step in steps {
+            sut.step(*step)?;
+            if let Some(fired) = sut.fired {
+                kills(mode)[0].fetch_add(1, Ordering::Relaxed);
+                kills(mode)[1].fetch_add(usize::from(fired), Ordering::Relaxed);
+            }
         }
-    }
-    sut.finish()
+        sut.finish()
+    })();
+    (outcome, std::mem::take(&mut sut.open_kills))
 }
 
 /// [`run`], with a finding a listed defect explains passing.
 fn verdict(mode: Mode, steps: &[Step]) -> Result<(), String> {
-    match run(mode, steps) {
+    expected_or_fail(mode, steps, run(mode, steps))
+}
+
+/// `outcome` of running `steps` in `mode`, with a finding a listed defect
+/// explains passing.
+fn expected_or_fail(
+    mode: Mode,
+    steps: &[Step],
+    outcome: Result<(), Violation>,
+) -> Result<(), String> {
+    match outcome {
         Ok(()) => Ok(()),
         Err(v)
             if DB_EXPECTED_FAILURES
@@ -244,12 +308,16 @@ fn _every_step_is_drawn(step: Step) {
         | Step::Restart
         | Step::PowerCut { .. }
         | Step::KillInCommit { .. }
-        | Step::KillInCheckpoint { .. } => {}
+        | Step::KillInCheckpoint { .. }
+        | Step::KillInOpen { .. } => {}
     }
 }
 
-fn step_strategy(mode: Mode) -> impl Strategy<Value = Step> {
+/// The step strategy with `arm` applied to the kill inside the open: the
+/// honest arm, or a census mutant (`open_kill_tests`).
+fn step_strategy_with(mode: Mode, arm: OpenArm) -> impl Strategy<Value = Step> {
     let b = budgets(mode);
+    let open = open_kill_step(mode, arm);
     prop_oneof![
         6 => Just(Step::Commit),
         1 => (2u8..=4).prop_map(Step::CommitBatch),
@@ -259,7 +327,36 @@ fn step_strategy(mode: Mode) -> impl Strategy<Value = Step> {
         1 => (0..budget_u8(b.commit)).prop_map(|after| Step::KillInCommit { after }),
         // In range for a checkpoint with or without a commit pending.
         1 => (0..budget_u8(b.dirty.min(b.clean))).prop_map(|after| Step::KillInCheckpoint { after }),
+        1 => open,
     ]
+}
+
+/// A kill inside the recovery open, its budget drawn below the mode's
+/// measured open (or the census mutant `arm` in its place).
+fn open_kill_step(mode: Mode, arm: OpenArm) -> impl Strategy<Value = Step> {
+    (0..budget_u8(open_calls_bound(mode))).prop_map(move |n| arm.step(n))
+}
+
+/// A kill or a cut with the recovery open of the disk it left killed right
+/// after: the open that has a torn tail to repair.
+fn kill_then_open_kill(mode: Mode, arm: OpenArm) -> impl Strategy<Value = Vec<Step>> {
+    let b = budgets(mode);
+    let left = prop_oneof![
+        3 => (0..budget_u8(b.commit)).prop_map(|after| Step::KillInCommit { after }),
+        1 => (0..budget_u8(b.dirty.min(b.clean))).prop_map(|after| Step::KillInCheckpoint { after }),
+        1 => prop::sample::select(&Policy::BOTH[..]).prop_map(|policy| Step::PowerCut { policy }),
+    ];
+    (left, open_kill_step(mode, arm)).prop_map(|(left, open)| vec![left, open])
+}
+
+/// One to twelve draws, each a step or a kill or cut with the open of its
+/// disk killed right after, as the steps of one sequence.
+fn sequence_strategy(mode: Mode, arm: OpenArm) -> impl Strategy<Value = Vec<Step>> {
+    let draw = prop_oneof![
+        15 => step_strategy_with(mode, arm).prop_map(|step| vec![step]),
+        8 => kill_then_open_kill(mode, arm),
+    ];
+    prop::collection::vec(draw, 1..=12).prop_map(|draws| draws.concat())
 }
 
 fn config() -> Config {
@@ -280,7 +377,7 @@ fn sampled(mode: Mode) {
     let config = config();
     let seed = config.rng_seed;
     let mut runner = TestRunner::new(config);
-    let strategy = prop::collection::vec(step_strategy(mode), 1..=12);
+    let strategy = sequence_strategy(mode, OpenArm::Drawn);
     let outcome = runner.run(&strategy, |steps| {
         verdict(mode, &steps).map_err(TestCaseError::fail)
     });
