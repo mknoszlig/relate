@@ -9,7 +9,8 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    CallSubqueryClause, Clause, Expr, ExprKind, PatternElement, PatternPath, ReturnItem,
+    CallSubqueryClause, Clause, Expr, ExprKind, GroupBySpec, PatternElement, PatternPath,
+    ReturnItem,
 };
 
 use crate::agg::{contains_non_collect_aggregation, contains_unbounded_aggregate};
@@ -289,12 +290,7 @@ fn validate_bounded_reads(
     // another `MATCH` re-expands the stream.
     if proj.position > 0 {
         if let Clause::With(with) = &proj.owner[proj.position - 1] {
-            if with.limit.is_some()
-                || with
-                    .items
-                    .iter()
-                    .all(|item| is_bounding_item(effective_expr(item)))
-            {
+            if with.limit.is_some() || reduces_every_item(&with.items, with.group_by.as_ref()) {
                 return Ok(());
             }
         }
@@ -318,11 +314,7 @@ fn validate_bounded_reads(
     // *every* item reduces to a scalar — a reducing aggregate or a constant.
     // A bare variable or property is a grouping key, and Cypher returns one
     // row per distinct key, so `RETURN n, count(*)` is still unbounded.
-    if proj
-        .items
-        .iter()
-        .all(|item| is_bounding_item(effective_expr(item)))
-    {
+    if reduces_every_item(proj.items, projection_group_by(&proj.owner[proj.position])) {
         return Ok(());
     }
     Err(safe_mode_violation(
@@ -336,6 +328,33 @@ fn validate_bounded_reads(
 /// The shape named in every unbounded-read refusal.
 const UNBOUNDED_READ_SHAPE: &str =
     "an unbounded read (`MATCH … RETURN` or `MATCH … WITH` without `LIMIT`)";
+
+/// The explicit `GROUP BY` of a `RETURN`/`WITH` projection.
+fn projection_group_by(clause: &Clause) -> Option<&GroupBySpec> {
+    match clause {
+        Clause::Return(ret) => ret.group_by.as_ref(),
+        Clause::With(with) => with.group_by.as_ref(),
+        _ => None,
+    }
+}
+
+/// Whether the projection's rows are bounded by its items alone: every item
+/// reduces to a scalar (a reducing aggregate or a constant) and no explicit
+/// `GROUP BY` key splits the result into one row per distinct key. A key that
+/// is a literal splits nothing; `GROUP BY ()` is the one global group and
+/// `GROUP BY ALL` keys exactly the non-aggregating items, which the item test
+/// already covers.
+fn reduces_every_item(items: &[ReturnItem], group_by: Option<&GroupBySpec>) -> bool {
+    let keyed = matches!(
+        group_by,
+        Some(GroupBySpec::Keys(keys))
+            if keys.iter().any(|key| !matches!(&key.kind, ExprKind::Literal(_)))
+    );
+    !keyed
+        && items
+            .iter()
+            .all(|item| is_bounding_item(effective_expr(item)))
+}
 
 /// Whether a projected item bounds the result: a reducing aggregate (or
 /// `count(*)`) yields one scalar per group, and a constant is a single value

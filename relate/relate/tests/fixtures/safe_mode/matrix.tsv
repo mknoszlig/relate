@@ -288,3 +288,8 @@ base	refuse	unbounded	MATCH (n:P {name: head([(:Q)-[:R]->(m) | 'a'])}) RETURN co
 base	refuse	unbounded	MATCH (n:P) FOREACH (x IN [1] | SET n.a = size([(n)-[:R]->(m) | m])) RETURN count(*) AS c
 base	refuse	unbounded	MATCH (n:P) RETURN count(EXISTS { MATCH (k) WHERE size([(k)-[:R]->(m) | m]) > 0 }) AS c
 base	allow	unbounded	MATCH (n:P) WHERE n.name = 'a' RETURN count(*) AS c
+base	refuse	unbounded	MATCH (n:P) RETURN count(*) AS c GROUP BY n.name
+base	refuse	unbounded	MATCH (n:P) WITH count(*) AS c GROUP BY n.name RETURN c
+base	allow	unbounded	MATCH (n:P) RETURN count(*) AS c GROUP BY n.name LIMIT 5
+base	allow	unbounded	MATCH (n:P) RETURN count(*) AS c GROUP BY ()
+base	allow	unbounded	MATCH (n:P) RETURN count(*) AS c

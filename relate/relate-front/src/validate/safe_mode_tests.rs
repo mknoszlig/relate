@@ -614,3 +614,42 @@ fn safe_mode_bounds_a_body_whose_final_projection_is_its_first_clause() {
         "WITH 1 AS x CALL { MATCH (n) RETURN n }",
     );
 }
+
+#[test]
+fn safe_mode_refuses_an_aggregate_split_into_groups_by_an_explicit_key() {
+    // One row per distinct key: the same result `RETURN n.name, count(*)`
+    // spells with an item, which is refused, so the explicit key is too.
+    for query in [
+        "MATCH (n:P) RETURN count(*) AS c GROUP BY n.name",
+        "MATCH (n) WITH count(*) AS c GROUP BY n.a RETURN c",
+        "MATCH (n) RETURN count(*) AS c GROUP BY n.a, n.b",
+        "MATCH (n) RETURN max(n.a) AS m GROUP BY n.b",
+        "MATCH (n) RETURN count(*) AS c GROUP BY n.a ORDER BY c",
+        "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ALL",
+        // The final projection is itself a `WITH`.
+        "MATCH (n) WITH count(*) AS c GROUP BY n.a",
+    ] {
+        assert_unbounded_read(parse_and_lower_safe(query), query);
+    }
+}
+
+#[test]
+fn safe_mode_admits_a_grouped_aggregate_that_is_still_bounded() {
+    for query in [
+        // A `LIMIT` bounds the groups, on the final projection or the `WITH`.
+        "MATCH (n) RETURN count(*) AS c GROUP BY n.a LIMIT 5",
+        "MATCH (n) WITH count(*) AS c GROUP BY n.a LIMIT 5 RETURN c",
+        // A later reducing aggregate folds the groups back to one row.
+        "MATCH (n) WITH count(*) AS c GROUP BY n.a RETURN count(*) AS d",
+        // No key splits the rows: the empty grouping set, `ALL` over
+        // aggregate-only items, a literal key, and the plain global aggregate.
+        "MATCH (n) RETURN count(*) AS c GROUP BY ()",
+        "MATCH (n) RETURN count(*) AS c GROUP BY ALL",
+        "MATCH (n) RETURN count(*) AS c GROUP BY 1",
+        "MATCH (n) RETURN count(*) AS c",
+        "MATCH (n) RETURN DISTINCT count(*) AS c",
+        "MATCH (n) RETURN count(*) AS c ORDER BY c",
+    ] {
+        parse_and_lower_safe(query).unwrap_or_else(|error| panic!("{query}: {error}"));
+    }
+}
