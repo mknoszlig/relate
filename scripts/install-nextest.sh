@@ -7,7 +7,7 @@
 # on its own (see .sonic/docker/sonic-rust.Dockerfile).
 set -euo pipefail
 
-VERSION=0.9.151
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get cargo-nextest)"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 

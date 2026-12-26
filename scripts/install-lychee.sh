@@ -16,7 +16,7 @@
 # sidecar, so the digests are computed by hand at bump time).
 set -euo pipefail
 
-LYCHEE_VERSION=0.18.1
+LYCHEE_VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get lychee)"
 lychee_tag="lychee-v${LYCHEE_VERSION}"
 
 here="$(cd "$(dirname "$0")" && pwd)"

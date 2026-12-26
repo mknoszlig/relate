@@ -678,6 +678,11 @@ Process, not code shape:
   never findings in the push's own files
 - Edition: 2021
 - License: Apache-2.0 (ADR-0055)
+- External tools: new external tools for local gates or CI are declared in
+  `[workspace.metadata.dev-tools]` in the root `Cargo.toml` (ADR-1052), never
+  pinned in a script or workflow alone; `scripts/dev_tools.py get NAME`
+  reads the pin, and `make verify-local` has a `tools` gate that checks the
+  declared tools are present at their pinned versions
 
 ## Branching and pull requests
 

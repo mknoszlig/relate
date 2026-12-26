@@ -21,7 +21,7 @@ known-vulnerable-actions) depend on the network and on upstream branches that
 move without any change here, so they would make the result vary. One
 policy exemption, `exempt()`: `self-repository` findings on `./.github/actions/*`
 local actions are not counted (reason beside the function). Environment:
-ZIZMOR (the zizmor command, default `zizmor`; `uvx zizmor@1.33.1` works).
+ZIZMOR (the zizmor command, default `zizmor`; the pinned version is in the dev-tools table).
 """
 from __future__ import annotations
 

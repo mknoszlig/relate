@@ -18,7 +18,7 @@
 # cargo-deny tags carry no `v` prefix: the 0.20.2 release is tag `0.20.2`.
 set -euo pipefail
 
-VERSION=0.20.2
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get cargo-deny)"
 here="$(cd "$(dirname "$0")" && pwd)"
 # One canonical digest policy for every host-side installer: the
 # sha256_of helper in scripts/lib/common.sh.

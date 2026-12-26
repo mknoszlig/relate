@@ -111,13 +111,16 @@ jobs:
     permissions:
       contents: read
     env:
-      # Pins: change both together with the register row for cargo-fuzz.
-      CARGO_FUZZ_VERSION: "0.13.2"
       FUZZ_NIGHTLY: nightly-2026-12-01
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The pin is the dev-tools table's (ADR-1052), read once for the cache
+      # key and the install step below.
+      - name: Read the cargo-fuzz pin
+        run: echo "CARGO_FUZZ_VERSION=$(python3 scripts/dev_tools.py get cargo-fuzz)" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-rust-ci
         with:
@@ -383,8 +386,6 @@ jobs:
             seconds: 120
             seeded: true
     env:
-      # Pins: change both together with the register row for cargo-fuzz.
-      CARGO_FUZZ_VERSION: "0.13.2"
       FUZZ_NIGHTLY: nightly-2026-12-01
       TARGET: ${{ matrix.target }}
       BUDGET_S: ${{ matrix.seconds }}
@@ -393,6 +394,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The pin is the dev-tools table's (ADR-1052), read once for the cache
+      # key and the install step below.
+      - name: Read the cargo-fuzz pin
+        run: echo "CARGO_FUZZ_VERSION=$(python3 scripts/dev_tools.py get cargo-fuzz)" >> "$GITHUB_ENV"
 
       # The pinned stable toolchain and linker preamble; this lane's own
       # target dir is the fuzz crate's, so the shared workspace cache and

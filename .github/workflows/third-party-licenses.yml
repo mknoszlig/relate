@@ -44,9 +44,6 @@ permissions:
 
 env:
   DO_NOT_TRACK: "1"
-  # Tool pins: bump deliberately, the notices format follows cargo-about.
-  CARGO_ABOUT_VERSION: "0.9.2"
-  CARGO_DENY_VERSION: "0.20.2"
 
 jobs:
   licenses:
@@ -68,8 +65,8 @@ jobs:
           # One install per tool, each verified: a combined install of two
           # crates left only cargo-deny on the runner (run 43641050778), and
           # cargo-about ships its binary only behind the `cli` feature.
-          cargo +stable install --locked cargo-about --version "=${CARGO_ABOUT_VERSION}" --features cli
-          cargo +stable install --locked cargo-deny --version "=${CARGO_DENY_VERSION}"
+          cargo +stable install --locked cargo-about --version "=$(python3 scripts/dev_tools.py get cargo-about)" --features cli
+          cargo +stable install --locked cargo-deny --version "=$(python3 scripts/dev_tools.py get cargo-deny)"
           cargo-about --version
           cargo-deny --version
 

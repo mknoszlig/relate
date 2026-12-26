@@ -14,7 +14,7 @@
 # Linux x86_64 and aarch64. On macOS: brew install binaryen.
 set -euo pipefail
 
-VERSION=133
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get binaryen)"
 
 if [[ $# -ne 1 || "$1" == -h || "$1" == --help ]]; then
   echo "usage: $0 DIR" >&2

@@ -38,11 +38,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The zizmor pin is the dev-tools table's (ADR-1052): a new zizmor version
+      # can add audits, so it is bumped with a regenerated baseline.
+      - name: Read the zizmor pin
+        run: echo "ZIZMOR=pipx run zizmor==$(python3 scripts/dev_tools.py get zizmor)" >> "$GITHUB_ENV"
       - name: Run the ratchet
-        env:
-          # The pin the baseline was written with: a new zizmor version can
-          # add audits, so it is bumped with a regenerated baseline.
-          ZIZMOR: pipx run zizmor==1.33.1
         run: python3 scripts/zizmor_ratchet.py check
       # Every cache step saves from the default branch only ("PRs read, main
       # writes", docs/testing/build-caches.md): a PR-scoped entry is readable
@@ -53,6 +53,5 @@ jobs:
           python3 scripts/tests/test_check_cache_save_main_only.py
       - name: The pinned zizmor still reports every seeded defect
         env:
-          ZIZMOR: pipx run zizmor==1.33.1
           ZIZMOR_REQUIRED: "1"
         run: python3 scripts/tests/test_zizmor_ratchet.py Recall

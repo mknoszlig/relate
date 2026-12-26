@@ -21,7 +21,7 @@
 #     bash scripts/install-osv-scanner.sh "$RUNNER_TEMP/osv-scanner" >> "$GITHUB_PATH"
 set -euo pipefail
 
-VERSION=2.7.1
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get osv-scanner)"
 
 if [[ $# -ne 1 || "$1" == -h || "$1" == --help ]]; then
   echo "usage: $0 DIR" >&2

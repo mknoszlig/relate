@@ -17,8 +17,9 @@
 set -euo pipefail
 
 NDK_VERSION="${NDK_VERSION:-28.2.13676358}"
-# The cargo-ndk pin (ADR-0750 §5): one home, read by the CI install steps.
-CARGO_NDK_VERSION="4.1.2"
+# The cargo-ndk pin (ADR-0750 §5) lives in the dev-tools table (ADR-1052);
+# `--print-cargo-ndk-version` stays the interface the CI install steps call.
+CARGO_NDK_VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get cargo-ndk)"
 ANDROID_API="${ANDROID_API:-26}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

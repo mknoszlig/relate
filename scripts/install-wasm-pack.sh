@@ -5,7 +5,7 @@
 # x86_64 Windows. Other hosts get a clear error.
 set -euo pipefail
 
-VERSION=0.15.1
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get wasm-pack)"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 case "$(uname -s)-$(uname -m)" in

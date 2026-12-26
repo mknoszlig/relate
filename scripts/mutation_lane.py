@@ -36,7 +36,7 @@ A sharded run is judged once, over the merged outcomes of every shard
 mutation at several sites, and a single shard cannot tell a caught site from a
 stale entry. `run --shard` only runs and reports budget or tool failure.
 
-`run` needs cargo-mutants 27.1.0 and cargo-nextest on PATH. Exit 0 green,
+`run` needs cargo-mutants (the version in the dev-tools table) and cargo-nextest on PATH. Exit 0 green,
 1 red, 2 usage or I/O error.
 """
 import argparse

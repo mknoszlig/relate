@@ -11,7 +11,7 @@
 # values beside it. Release tags carry a `v` prefix; the assets do not.
 set -euo pipefail
 
-VERSION=8.30.1
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get gitleaks)"
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$here/lib/common.sh"

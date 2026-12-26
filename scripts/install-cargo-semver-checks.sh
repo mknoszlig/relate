@@ -11,7 +11,7 @@
 # `cargo install cargo-semver-checks --locked --version <VERSION>`.
 set -euo pipefail
 
-VERSION=0.52.0
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get cargo-semver-checks)"
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$here/lib/common.sh"

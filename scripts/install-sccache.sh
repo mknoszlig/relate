@@ -11,7 +11,7 @@
 # download failed). Asset names match that action's platform map.
 set -euo pipefail
 
-VERSION=v0.19.0
+VERSION="v$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get sccache)"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 # The host key is common.sh's; this installer keeps only its release

@@ -24,7 +24,7 @@
 # because Git for Windows ships no unzip).
 set -euo pipefail
 
-VERSION=0.7.7
+VERSION="$(python3 "$(dirname "${BASH_SOURCE[0]}")/dev_tools.py" get cargo-auditable)"
 
 if [[ $# -ne 1 || "$1" == -h || "$1" == --help ]]; then
   echo "usage: $0 DIR" >&2

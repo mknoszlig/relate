@@ -711,7 +711,7 @@ jobs:
       - name: Install cargo-nextest
         run: bash scripts/install-nextest.sh
       - name: Install cargo-mutants (pinned)
-        run: timeout 1200 cargo install cargo-mutants --version 27.1.0 --locked
+        run: timeout 1200 cargo install cargo-mutants --version "$(python3 scripts/dev_tools.py get cargo-mutants)" --locked
       - name: Mutate this shard of the target (the verdict is the judge job's)
         env:
           TARGET: ${{ matrix.target }}

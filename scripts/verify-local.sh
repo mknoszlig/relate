@@ -53,6 +53,11 @@ skip() { # $1 = name, $2 = reason
 	printf 'SKIP  %-24s %s\n' "$1" "$2"
 }
 
+# Every external tool a local gate needs, present at the version the
+# dev-tools table pins (ADR-1052); a gate that skips on its own keeps its
+# skip, and the tool's SKIP line is shown here with its install line.
+gate tools python3 scripts/dev_tools.py check
+grep '^SKIP' "$log" | sed 's/^/      /'
 gate adr-numbers python3 scripts/check_adr_numbers.py --base "$BASE"
 gate cache-save-main-only python3 scripts/check_cache_save_main_only.py
 gate atomic64-seam python3 scripts/check_atomic64_seam.py
@@ -66,9 +71,9 @@ if [ -f scripts/zizmor_ratchet.py ]; then
 	if [ -n "${ZIZMOR:-}" ]; then
 		gate zizmor-ratchet python3 scripts/zizmor_ratchet.py check
 	elif command -v pipx >/dev/null 2>&1; then
-		gate zizmor-ratchet env ZIZMOR="pipx run zizmor==1.33.1" python3 scripts/zizmor_ratchet.py check
+		gate zizmor-ratchet env ZIZMOR="pipx run zizmor==$(python3 scripts/dev_tools.py get zizmor)" python3 scripts/zizmor_ratchet.py check
 	else
-		skip zizmor-ratchet "needs pipx or ZIZMOR=<zizmor command> (pinned 1.33.1)"
+		skip zizmor-ratchet "needs pipx or ZIZMOR=<zizmor command> (pinned $(python3 scripts/dev_tools.py get zizmor))"
 	fi
 fi
 if [ -f scripts/gitleaks-scan.sh ]; then
