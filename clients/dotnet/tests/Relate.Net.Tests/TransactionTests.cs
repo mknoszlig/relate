@@ -64,22 +64,22 @@ public class TransactionTests
     }
 
     [Fact]
-    public void ReadOnly_OverlappingScopes_KeepTheModeArmed()
+    public async Task ReadOnly_OverlappingScopes_KeepTheModeArmed()
     {
         using var t = new TestDb();
-        using var inside = new ManualResetEventSlim();
+        var inside = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         var first = Task.Run(() => Assert.Throws<RelateException>(() => t.Connection.ReadOnly(() =>
         {
-            inside.Set();
+            inside.SetResult();
             release.Wait();
             return t.Connection.Query("CREATE (:Probe)");
         })));
-        inside.Wait();
+        await inside.Task.WaitAsync(TimeSpan.FromSeconds(30));
         // A second scope ends while the first still runs: it must not lift the first's refusal.
         t.Connection.ReadOnly(() => t.Connection.Query("RETURN 1 AS n"));
         release.Set();
-        Assert.Equal("Neo.ClientError.Statement.AccessMode", first.GetAwaiter().GetResult().Code);
+        Assert.Equal("Neo.ClientError.Statement.AccessMode", (await first.WaitAsync(TimeSpan.FromSeconds(30))).Code);
         t.Connection.Query("CREATE (:Probe)");
     }
 
