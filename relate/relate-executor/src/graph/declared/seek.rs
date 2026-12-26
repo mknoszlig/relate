@@ -234,15 +234,15 @@ impl Graph {
         key: &str,
         values: &EqualityValues,
     ) -> Option<usize> {
+        // A value that equals nothing (a null, a NaN) has no posting to count:
+        // the declared index still answers, and its answer is zero ids.
         let mut total = 0usize;
-        let mut served = false;
         for value in values.indexable_values() {
             let n =
                 self.range_pair_cost(labels, key, |st| Some(order::equality_count(st, value)))?;
-            served = true;
             total = total.saturating_add(n);
         }
-        served.then_some(total)
+        Some(total)
     }
 
     fn lookup_range_values(

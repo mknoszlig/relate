@@ -206,3 +206,54 @@ fn id_fn_named_path_anonymous_pivot_and_optional_match() {
     assert_eq!(res.rows, vec![vec![int(10)], vec![Value::Null]]);
     assert_within_scan_budget(&res, "OPTIONAL MATCH inline id WHERE");
 }
+
+#[test]
+fn a_value_that_equals_nothing_never_scans_the_near_label() {
+    let mut c = graph();
+    let params = BTreeMap::from([(
+        "ids".to_string(),
+        Value::List(vec![int(20), Value::Null].into()),
+    )]);
+    let ret = "RETURN n.id AS id";
+    let cases: &[(String, &[i64])] = &[
+        (
+            format!("UNWIND [20, null] AS x MATCH (n:Near)-[:R]->(f:Far {{id: x}}) {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND $ids AS x MATCH (n:Near)-[:R]->(f:Far {{id: x}}) {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND [20, null] AS x MATCH (f:Far {{id: x}})<-[:R]-(n:Near) {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND [20, null] AS x MATCH (n:Near)-[:R]->(f:Far WHERE f.id = x) {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND [20, null] AS x MATCH (n:Near)-[:R]->(f:Far) WHERE f.id = x {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND [20, null] AS x MATCH (n:Near)-[:R]->(f:Far) WHERE x = f.id {ret}"),
+            &[10],
+        ),
+        (
+            format!("UNWIND [null] AS x MATCH (n:Near)-[:R]->(f:Far {{id: x}}) {ret}"),
+            &[],
+        ),
+        (
+            format!("MATCH (n:Near)-[:R]->(f:Far) WHERE f.id IN [null] {ret}"),
+            &[],
+        ),
+        (
+            format!("UNWIND [0.0 / 0.0] AS x MATCH (n:Near)-[:R]->(f:Far {{id: x}}) {ret}"),
+            &[],
+        ),
+    ];
+    for (query, want) in cases {
+        assert_starts_at_the_known_node(&mut c, &params, query, want);
+    }
+}
