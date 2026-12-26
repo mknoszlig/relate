@@ -279,3 +279,42 @@ fn a_proof_with_the_right_timestamp_but_the_wrong_lsn_is_refused_and_writes_noth
         vec![1]
     );
 }
+
+#[test]
+fn a_stamped_payload_exactly_at_the_cap_is_admitted_and_one_byte_over_is_refused() {
+    // The encoding is made under the default cap so only the preflight's own
+    // check of the stamped payload (the lsn and commit timestamp it adds)
+    // decides against the wal's cap.
+    let encode =
+        || EncodedOps::encode_unmetered(&fat_record(64), Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    let mut wal = Wal::memory();
+    let len = wal
+        .preflight_encoded(1, 1, encode())
+        .unwrap()
+        .encoded
+        .payload()
+        .len() as u64;
+
+    wal.payload_cap = len;
+    let proof = wal
+        .preflight_encoded(1, 1, encode())
+        .expect("a payload exactly at the cap fits");
+    assert_eq!(proof.encoded.payload().len() as u64, len);
+    assert_eq!(wal.append_preflighted(proof).unwrap().lsn, 1);
+
+    wal.payload_cap = len - 1;
+    let Err(err) = wal.preflight_encoded(2, 2, encode()) else {
+        panic!("one byte over the cap must be refused");
+    };
+    assert!(
+        matches!(
+            &err,
+            Error::Capacity {
+                kind: CapacityKind::WalPayload,
+                used,
+                limit,
+            } if *used == len && *limit == len - 1
+        ),
+        "one byte over the cap is a WalPayload capacity refusal naming both: {err}"
+    );
+}
